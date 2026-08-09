@@ -14,7 +14,7 @@ import json
 import re
 import sys
 from collections import Counter
-from math import ceil
+from math import ceil, sqrt
 from pathlib import Path
 from statistics import fmean
 from typing import Mapping
@@ -554,6 +554,101 @@ def _time_structure_diagnostics(
     }
 
 
+def _hierarchical_rounding_validation(
+    classification_level: str,
+    reconstructed: Mapping[str, float],
+    official: Mapping[str, float],
+    weights_by_year: Mapping[int, Mapping[str, float]],
+    yoy_rows: list[dict[str, object]],
+    *,
+    anchor_period: str,
+    level_start: str,
+    level_end: str,
+) -> dict[str, object]:
+    """Apply the preregistered level and growth rounding-error criteria."""
+
+    if anchor_period not in reconstructed or anchor_period not in official:
+        raise ValueError(f"Missing hierarchy anchor period {anchor_period}")
+    scale = float(official[anchor_period]) / float(reconstructed[anchor_period])
+    periods = [
+        period
+        for period in sorted(set(reconstructed) & set(official))
+        if level_start <= period <= level_end
+    ]
+    if not periods:
+        raise ValueError(f"No level periods for {classification_level}")
+
+    level_errors = np.asarray(
+        [scale * float(reconstructed[p]) - float(official[p]) for p in periods],
+        dtype=np.float64,
+    )
+    sigma_r = ROUNDING_HALF_WIDTH / sqrt(3.0)
+
+    def sigma_level(period: str) -> float:
+        year = int(period[:4])
+        weights = weights_by_year[year]
+        return sigma_r * sqrt(
+            sum(float(weight) ** 2 for weight in weights.values()) + 1.0
+        )
+
+    level_sigmas = np.asarray([sigma_level(period) for period in periods])
+    level_rmse = float(sqrt(float(np.mean(level_errors**2))))
+    level_threshold = 3.0 * float(sqrt(float(np.mean(level_sigmas**2))))
+
+    signed_yoy = np.asarray(
+        [float(row["difference_pp"]) for row in yoy_rows], dtype=np.float64
+    )
+    yoy_sigmas = []
+    for row in yoy_rows:
+        period = str(row["period"]).replace("-", "M")
+        previous = f"{int(period[:4]) - 1}{period[4:]}"
+        yoy_sigmas.append(
+            100.0
+            / float(official[previous])
+            * sqrt(2.0)
+            * sigma_level(period)
+        )
+    yoy_sigmas_array = np.asarray(yoy_sigmas, dtype=np.float64)
+    yoy_rmse = float(sqrt(float(np.mean(signed_yoy**2))))
+    yoy_threshold = 3.0 * float(sqrt(float(np.mean(yoy_sigmas_array**2))))
+
+    trend = stats.linregress(
+        np.arange(len(signed_yoy), dtype=np.float64), np.abs(signed_yoy)
+    )
+    mean_test = stats.ttest_1samp(signed_yoy, popmean=0.0)
+    level_pass = level_rmse < level_threshold
+    yoy_pass = yoy_rmse < yoy_threshold
+    trend_pass = float(trend.pvalue) > 0.05
+    mean_pass = float(mean_test.pvalue) > 0.05
+    maximum = float(np.max(np.abs(signed_yoy)))
+    return {
+        "classification_level": classification_level,
+        "component_count": len(next(iter(weights_by_year.values()))),
+        "level_periods": len(periods),
+        "level_rmse_index_points": f"{level_rmse:.10f}",
+        "three_sigma_level_threshold": f"{level_threshold:.10f}",
+        "level_rmse_pass": str(level_pass).lower(),
+        "yoy_periods": len(yoy_rows),
+        "yoy_rmse_pp": f"{yoy_rmse:.10f}",
+        "three_sigma_yoy_threshold_pp": f"{yoy_threshold:.10f}",
+        "yoy_rmse_pass": str(yoy_pass).lower(),
+        "absolute_error_trend_p_value": _format_p_value(float(trend.pvalue)),
+        "no_absolute_error_trend_pass": str(trend_pass).lower(),
+        "mean_error_p_value": _format_p_value(float(mean_test.pvalue)),
+        "zero_mean_error_pass": str(mean_pass).lower(),
+        "max_absolute_yoy_difference_pp": f"{maximum:.10f}",
+        "hard_002pp_gate_pass": str(maximum < GATE_A_THRESHOLD_PP).lower(),
+        "hierarchical_validation_pass": str(
+            level_pass and yoy_pass and trend_pass and mean_pass
+        ).lower(),
+        "notes": (
+            "Three-sigma criteria use independent Uniform(-0.005,+0.005) "
+            "publication errors in component and official index levels; the "
+            "0.02 pp maximum criterion remains the hard Gate A rule."
+        ),
+    }
+
+
 def _write_error_time_pdf(
     path: Path,
     time_structure: Mapping[str, object],
@@ -691,6 +786,7 @@ def _write_gate_a_outputs(
     monthly: list[dict[str, object]],
     diagnostics: list[dict[str, object]],
     method_review: list[dict[str, object]],
+    hierarchy: list[dict[str, object]],
     rounding: Mapping[str, object],
     time_structure: Mapping[str, object],
 ) -> None:
@@ -736,6 +832,30 @@ def _write_gate_a_outputs(
         ],
     )
     write_csv(
+        ROOT / "results" / "gate_a_hierarchical_validation.csv",
+        hierarchy,
+        [
+            "classification_level",
+            "component_count",
+            "level_periods",
+            "level_rmse_index_points",
+            "three_sigma_level_threshold",
+            "level_rmse_pass",
+            "yoy_periods",
+            "yoy_rmse_pp",
+            "three_sigma_yoy_threshold_pp",
+            "yoy_rmse_pass",
+            "absolute_error_trend_p_value",
+            "no_absolute_error_trend_pass",
+            "mean_error_p_value",
+            "zero_mean_error_pass",
+            "max_absolute_yoy_difference_pp",
+            "hard_002pp_gate_pass",
+            "hierarchical_validation_pass",
+            "notes",
+        ],
+    )
+    write_csv(
         ROOT / "results" / "gate_a_rounding_monte_carlo.csv",
         [
             {
@@ -763,7 +883,7 @@ def _write_gate_a_outputs(
                 "time_structure_requires_method_review": str(
                     time_structure["requires_method_review"]
                 ).lower(),
-                "next_step": "round_3_hierarchical_validation",
+                "next_step": "three_round_limit_reached_stop_and_report",
             }
         ],
         [
@@ -831,7 +951,8 @@ def _write_gate_a_outputs(
                 "requires_method_review"
             ],
             "official_method_source": "S6_CPI_METHOD pages 2-4",
-            "diagnostic_next_step": "round_3_hierarchical_validation",
+            "three_round_limit_reached": True,
+            "diagnostic_next_step": "stop_and_report",
             "gate_a_worst_observation": time_structure["worst_observation"],
             "months_after_gate_a_worst": time_structure["months_after_worst"],
             "files": [
@@ -962,14 +1083,13 @@ def gate_a(write_outputs: bool = True) -> dict[str, object]:
         )
         for year, filename in WEIGHT_FILES.items()
     }
-    middle_yoy = year_over_year(
-        laspeyres_annual_point_linked(
-            middle_prices,
-            middle_weights,
-            start_link_period="2017M12",
-            end=GATE_A_END,
-        )
+    middle_index = laspeyres_annual_point_linked(
+        middle_prices,
+        middle_weights,
+        start_link_period="2017M12",
+        end=GATE_A_END,
     )
+    middle_yoy = year_over_year(middle_index)
     middle_rows = _comparison_rows(
         middle_yoy,
         official_yoy,
@@ -991,19 +1111,19 @@ def gate_a(write_outputs: bool = True) -> dict[str, object]:
     )
 
     gate_series = select_cpi_gate_series(detailed)
-    item_official_yoy = year_over_year(gate_series.pop("official"))
+    item_official = gate_series.pop("official")
+    item_official_yoy = year_over_year(item_official)
     current_weights = {
         year: read_official_cpi_weights(raw_dir / WEIGHT_FILES[year])
         for year in (2023, 2024, 2025)
     }
-    item_yoy = year_over_year(
-        laspeyres_annual_point_linked(
-            gate_series,
-            current_weights,
-            start_link_period="2022M12",
-            end=GATE_A_END,
-        )
+    item_index = laspeyres_annual_point_linked(
+        gate_series,
+        current_weights,
+        start_link_period="2022M12",
+        end=GATE_A_END,
     )
+    item_yoy = year_over_year(item_index)
     item_rows = _comparison_rows(
         item_yoy,
         item_official_yoy,
@@ -1073,8 +1193,8 @@ def gate_a(write_outputs: bool = True) -> dict[str, object]:
             annual_rows,
             threshold=GATE_A_THRESHOLD_PP,
             note=(
-                "Passes, but is not the gate: the preregistered comparison frequency "
-                "is monthly and was not revised."
+                "Diagnostic only: the preregistered comparison frequency is monthly "
+                "and was not revised."
             ),
         )
     )
@@ -1102,6 +1222,39 @@ def gate_a(write_outputs: bool = True) -> dict[str, object]:
             ),
         }
     )
+
+    hierarchy = [
+        _hierarchical_rounding_validation(
+            "7 major groups",
+            top_index,
+            top["official"],
+            top_weights,
+            monthly,
+            anchor_period="2017M12",
+            level_start="2018M01",
+            level_end=GATE_A_END,
+        ),
+        _hierarchical_rounding_validation(
+            "40 middle groups",
+            middle_index,
+            top["official"],
+            middle_weights,
+            middle_rows,
+            anchor_period="2017M12",
+            level_start="2018M01",
+            level_end=GATE_A_END,
+        ),
+        _hierarchical_rounding_validation(
+            "302 fixed item groups plus vegetable and fruit aggregates",
+            item_index,
+            item_official,
+            current_weights,
+            item_rows,
+            anchor_period="2022M12",
+            level_start="2023M01",
+            level_end=GATE_A_END,
+        ),
+    ]
 
     machine_precision = _machine_format_precision(raw_dir)
     diagnostics.append(
@@ -1142,6 +1295,7 @@ def gate_a(write_outputs: bool = True) -> dict[str, object]:
             monthly,
             diagnostics,
             method_review,
+            hierarchy,
             rounding,
             time_structure,
         )
@@ -1154,6 +1308,7 @@ def gate_a(write_outputs: bool = True) -> dict[str, object]:
         "monthly": monthly,
         "diagnostics": diagnostics,
         "method_review": method_review,
+        "hierarchy": hierarchy,
         "rounding": rounding,
         "time_structure": time_structure,
     }
@@ -1246,6 +1401,16 @@ def main() -> int:
         f"Ljung-Box(12) p={time_structure['ljung_box_p_value']:.10e}, "
         f"mean-error p={time_structure['mean_p_value']:.10f}."
     )
+    for row in result["hierarchy"]:
+        print(
+            "Hierarchy: "
+            f"{row['classification_level']}; "
+            f"level RMSE={row['level_rmse_index_points']} "
+            f"(3sigma={row['three_sigma_level_threshold']}); "
+            f"yoy RMSE={row['yoy_rmse_pp']} pp "
+            f"(3sigma={row['three_sigma_yoy_threshold_pp']} pp); "
+            f"overall pass={row['hierarchical_validation_pass']}."
+        )
     if not result["pass"]:
         print("FAIL: hard Gate A was not met; Gate B decomposition and later stages were not run.")
         return 1

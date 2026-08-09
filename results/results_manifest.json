@@ -1,5 +1,5 @@
 {
-  "diagnostic_next_step": "round_3_hierarchical_validation",
+  "diagnostic_next_step": "stop_and_report",
   "files": [
     {
       "bytes": 10339,
@@ -7,14 +7,19 @@
       "sha256": "5349eedcbbdcf8f6a3d3d0108ed03f16f8540270ca09ed11acdc8bb3f10bdc27"
     },
     {
-      "bytes": 2152,
+      "bytes": 2138,
       "path": "results/gate_a_diagnostics.csv",
-      "sha256": "97510191140409a1418b8152737014caae8b2f2eb7d3e6b21b0286b50ccc3824"
+      "sha256": "b34c39cd7fd407e0ec9e06327157d0660d49c7d3db54e28f9a4d57ec05d75d84"
     },
     {
       "bytes": 4388,
       "path": "results/gate_a_error_time.csv",
       "sha256": "6b771bc54dd3a5585d9331ef4ec1ba6c29bf0b743867d89a8d2285a6da0bdfa5"
+    },
+    {
+      "bytes": 1412,
+      "path": "results/gate_a_hierarchical_validation.csv",
+      "sha256": "7cf2c15d24168bdee3d178b20222e7f780c8af4a234f65be33d3dba0652d0ec5"
     },
     {
       "bytes": 657,
@@ -32,9 +37,9 @@
       "sha256": "b7ca074df1e56f7d7d58c2ccfe533a63d5a14cd4a44c834a368b57f05a5e6757"
     },
     {
-      "bytes": 450,
+      "bytes": 460,
       "path": "results/gate_a_rounding_summary.csv",
-      "sha256": "c572a8c37e4179d754f358a69f2a5d6ca84e54fce18506f4982d63482e86e2b1"
+      "sha256": "5be435d7ad6ef258a398f0fe0381f4ce0967b5f670ba19e58c1704850230f0d6"
     },
     {
       "bytes": 797,
@@ -66,5 +71,6 @@
   "official_method_source": "S6_CPI_METHOD pages 2-4",
   "rounding_monte_carlo_interpretation": "rounding_sufficient_by_magnitude",
   "rounding_observed_percentile": 31.86,
+  "three_round_limit_reached": true,
   "time_structure_requires_method_review": true
 }
