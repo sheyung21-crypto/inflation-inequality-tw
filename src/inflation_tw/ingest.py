@@ -539,7 +539,9 @@ def _parse_weighted_items(text: str) -> dict[int, tuple[str, float]]:
     return output
 
 
-def read_official_cpi_weights(path: Path) -> dict[str, float]:
+def read_official_cpi_weights(
+    path: Path, *, normalize: bool = True
+) -> dict[str, float]:
     """Read published item-group weights and normalize rounding residuals.
 
     Under the 110-base system, vegetable, fresh-fruit, and gasoline weights
@@ -581,10 +583,14 @@ def read_official_cpi_weights(path: Path) -> dict[str, float]:
     total = sum(weights.values())
     if not 998.0 <= total <= 1002.0:
         raise ValueError(f"Published CPI weights sum to {total}, not approximately 1000")
+    if not normalize:
+        return dict(sorted(weights.items()))
     return {key: value / total for key, value in sorted(weights.items())}
 
 
-def read_official_cpi_top_weights(path: Path) -> dict[str, float]:
+def read_official_cpi_top_weights(
+    path: Path, *, normalize: bool = True
+) -> dict[str, float]:
     """Read the seven published CPI major-group weights from a weight PDF."""
     from pypdf import PdfReader
 
@@ -611,6 +617,8 @@ def read_official_cpi_top_weights(path: Path) -> dict[str, float]:
     total = sum(output.values())
     if not 999.5 <= total <= 1000.5:
         raise ValueError(f"Official major-group weights sum to {total}")
+    if not normalize:
+        return dict(sorted(output.items()))
     return {code: value / total for code, value in sorted(output.items())}
 
 
@@ -651,7 +659,10 @@ def read_prior_base_cpi_top_weights(path: Path) -> dict[str, float]:
 
 
 def read_official_cpi_middle_weights(
-    path: Path, classification_labels: Iterable[str]
+    path: Path,
+    classification_labels: Iterable[str],
+    *,
+    normalize: bool = True,
 ) -> dict[str, float]:
     """Read the 40 official middle-group weights using CPI-series labels."""
     from pypdf import PdfReader
@@ -682,6 +693,8 @@ def read_official_cpi_middle_weights(
     total = sum(output.values())
     if not 999.0 <= total <= 1001.0:
         raise ValueError(f"Official middle-group weights sum to {total}")
+    if not normalize:
+        return dict(sorted(output.items()))
     return {label: value / total for label, value in sorted(output.items())}
 
 

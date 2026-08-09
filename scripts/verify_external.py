@@ -355,6 +355,248 @@ def hies_public_structure_validation(
     }
 
 
+SPECIAL_CLASSIFICATION_TERMS = (
+    "核心",
+    "不含",
+    "商品類",
+    "服務類",
+    "耐久",
+    "非耐久",
+    "都會",
+    "非都會",
+)
+
+GATE_A_DEBUG_COLUMNS = [
+    "debug_round",
+    "hypothesis_id",
+    "classification_level",
+    "weight_year",
+    "published_weight_unit",
+    "published_weight_sum",
+    "normalized_weight_sum",
+    "weight_key_count",
+    "available_index_series_count",
+    "selected_index_series_count",
+    "matched_key_count",
+    "missing_index_for_weight_count",
+    "index_without_selected_weight_count",
+    "unmatched_weight_share",
+    "keyword_candidate_count",
+    "keyword_candidate_labels",
+    "confirmed_special_classification_count",
+    "confirmed_special_classification_labels",
+    "status",
+    "notes",
+]
+
+
+def gate_a_debug_hypotheses_one_three(
+    write_outputs: bool = True,
+) -> dict[str, object]:
+    """Test special-class overlap and weight/index key alignment without Gate A."""
+    verify_source_hashes()
+    raw_dir = ROOT / "data" / "raw"
+    top = select_cpi_top_categories(read_cpi_basic(raw_dir / "cpi_basic.xml"))
+    top_prices = {code: values for code, values in top.items() if code != "official"}
+    top_labels = {
+        "CPI01": "食物類",
+        "CPI02": "衣著類",
+        "CPI03": "居住類",
+        "CPI04": "交通及通訊類",
+        "CPI05": "醫藥保健類",
+        "CPI06": "教養娛樂類",
+        "CPI07": "雜項類",
+    }
+
+    detailed = read_cpi_item_groups(raw_dir / "cpi_item_groups.json")
+    middle_prices = {
+        label: values for label, values in detailed.items() if re.match(r"^\d+\.", label)
+    }
+    gate_series = select_cpi_gate_series(detailed)
+    gate_series.pop("official")
+    item_labels: dict[str, str] = {}
+    for label in detailed:
+        match = re.match(r"^(\d{1,3})\s+(.+)$", label)
+        if match:
+            item_labels[f"I{int(match.group(1)):03d}"] = label
+    item_labels.update(
+        {
+            "VEGETABLES": "7.蔬菜",
+            "FRUIT": "9.水果",
+            "MOTOR_FUEL": "2.油料費",
+        }
+    )
+
+    rows: list[dict[str, object]] = []
+
+    def add_level(
+        level: str,
+        year: int,
+        raw_weights: Mapping[str, float],
+        prices: Mapping[str, Mapping[str, float]],
+        labels: Mapping[str, str],
+        *,
+        structural_note: str,
+    ) -> None:
+        raw_sum = sum(float(value) for value in raw_weights.values())
+        normalized = {
+            code: float(value) / raw_sum for code, value in raw_weights.items()
+        }
+        weight_keys = set(raw_weights)
+        price_keys = set(prices)
+        missing_prices = weight_keys - price_keys
+        unused_prices = price_keys - weight_keys
+        matched = weight_keys & price_keys
+        candidate_codes = {
+            code
+            for code in weight_keys
+            if any(term in labels.get(code, code) for term in SPECIAL_CLASSIFICATION_TERMS)
+        }
+        keyword_candidates = sorted(labels.get(code, code) for code in candidate_codes)
+        if level == "7 major groups":
+            confirmed_codes = {
+                code for code in candidate_codes if not re.fullmatch(r"CPI0[1-7]", code)
+            }
+        elif level == "40 middle groups":
+            confirmed_codes = {
+                code for code in candidate_codes if not re.match(r"^\d+\.", code)
+            }
+        else:
+            allowed_aggregates = {"VEGETABLES", "FRUIT", "MOTOR_FUEL"}
+            confirmed_codes = {
+                code
+                for code in candidate_codes
+                if not re.fullmatch(r"I\d{3}", code) and code not in allowed_aggregates
+            }
+        confirmed_special = sorted(labels.get(code, code) for code in confirmed_codes)
+        unmatched_share = sum(normalized[code] for code in missing_prices)
+        common = {
+            "debug_round": 1,
+            "classification_level": level,
+            "weight_year": year,
+            "published_weight_unit": "per_mille",
+            "published_weight_sum": f"{raw_sum:.10f}",
+            "normalized_weight_sum": f"{sum(normalized.values()):.10f}",
+            "weight_key_count": len(weight_keys),
+            "available_index_series_count": len(price_keys),
+            "selected_index_series_count": len(matched),
+            "matched_key_count": len(matched),
+            "missing_index_for_weight_count": len(missing_prices),
+            "index_without_selected_weight_count": len(unused_prices),
+            "unmatched_weight_share": f"{unmatched_share:.10f}",
+            "keyword_candidate_count": len(keyword_candidates),
+            "keyword_candidate_labels": " | ".join(keyword_candidates),
+            "confirmed_special_classification_count": len(confirmed_special),
+            "confirmed_special_classification_labels": " | ".join(confirmed_special),
+        }
+        weight_sum_ok = 998.0 <= raw_sum <= 1002.0
+        h1_excluded = weight_sum_ok and not confirmed_special
+        rows.append(
+            {
+                **common,
+                "hypothesis_id": "H1_SPECIAL_CLASSIFICATION_OVERLAP",
+                "status": "excluded" if h1_excluded else "not_excluded",
+                "notes": (
+                    "Published weights stay within the official per-mille rounding "
+                    "band and no keyword candidate is a confirmed overlapping special "
+                    "classification. Numbered keyword candidates remain recorded but "
+                    f"are ordinary basic item groups. {structural_note}"
+                    if h1_excluded
+                    else "Weight-total or special-label evidence requires correction."
+                ),
+            }
+        )
+        h3_excluded = not missing_prices and len(matched) == len(weight_keys)
+        unused_examples = " | ".join(
+            labels.get(code, code) for code in sorted(unused_prices)[:8]
+        )
+        rows.append(
+            {
+                **common,
+                "hypothesis_id": "H3_WEIGHT_INDEX_KEY_MISMATCH",
+                "status": "excluded" if h3_excluded else "not_excluded",
+                "notes": (
+                    f"Every positive weight key has exactly one selected index; "
+                    f"unmatched weight share is {unmatched_share:.10f}. "
+                    f"Available but unselected index examples: {unused_examples or 'none'}. "
+                    f"{structural_note}"
+                    if h3_excluded
+                    else "At least one positive weight lacks a matching index."
+                ),
+            }
+        )
+
+    for year, filename in WEIGHT_FILES.items():
+        add_level(
+            "7 major groups",
+            year,
+            read_official_cpi_top_weights(raw_dir / filename, normalize=False),
+            top_prices,
+            top_labels,
+            structural_note="No aggregate replacement is required at this level.",
+        )
+        add_level(
+            "40 middle groups",
+            year,
+            read_official_cpi_middle_weights(
+                raw_dir / filename, middle_prices.keys(), normalize=False
+            ),
+            middle_prices,
+            {label: label for label in middle_prices},
+            structural_note="No aggregate replacement is required at this level.",
+        )
+
+    for year in (2023, 2024, 2025):
+        add_level(
+            "304 common item/aggregate groups",
+            year,
+            read_official_cpi_weights(
+                raw_dir / WEIGHT_FILES[year], normalize=False
+            ),
+            gate_series,
+            item_labels,
+            structural_note=(
+                "The 371-series price universe contains 67 item indices intentionally "
+                "superseded by published vegetable, fresh-fruit, and motor-fuel "
+                "aggregate weights; the selected common set is 304-to-304."
+            ),
+        )
+
+    h1_rows = [row for row in rows if row["hypothesis_id"].startswith("H1_")]
+    h3_rows = [row for row in rows if row["hypothesis_id"].startswith("H3_")]
+    if write_outputs:
+        write_csv(
+            ROOT / "results" / "gate_a_debug_hypotheses.csv",
+            rows,
+            GATE_A_DEBUG_COLUMNS,
+        )
+        _refresh_results_manifest(
+            {
+                "gate_a_debug_rounds_completed_current_cycle": 1,
+                "three_round_limit_reached": False,
+                "diagnostic_next_step": "rerun_gate_a_after_hypotheses_1_and_3",
+            }
+        )
+    return {
+        "debug_round": 1,
+        "rows": len(rows),
+        "h1_all_excluded": all(row["status"] == "excluded" for row in h1_rows),
+        "h3_all_excluded": all(row["status"] == "excluded" for row in h3_rows),
+        "max_keyword_candidates": max(
+            int(row["keyword_candidate_count"]) for row in h1_rows
+        ),
+        "max_confirmed_special_classifications": max(
+            int(row["confirmed_special_classification_count"]) for row in h1_rows
+        ),
+        "max_missing_index_for_weight_count": max(
+            int(row["missing_index_for_weight_count"]) for row in h3_rows
+        ),
+        "max_unmatched_weight_share": max(
+            float(row["unmatched_weight_share"]) for row in h3_rows
+        ),
+    }
+
+
 def _comparison_rows(
     reconstructed: Mapping[str, float],
     official: Mapping[str, float],
@@ -1631,6 +1873,19 @@ def main() -> int:
         f"{hies_structure['cells_per_year_group']} mutually exclusive cells each; "
         f"{hies_structure['concordance_union_codes']} union codes; "
         f"maximum excluded share={hies_structure['excluded_share_max']:.10f}."
+    )
+    debug_round_one = gate_a_debug_hypotheses_one_three(write_outputs=True)
+    print(
+        "Gate A debug round 1: "
+        f"H1 excluded={debug_round_one['h1_all_excluded']}; "
+        f"H3 excluded={debug_round_one['h3_all_excluded']}; "
+        f"maximum keyword candidates={debug_round_one['max_keyword_candidates']}; "
+        f"maximum confirmed special classifications="
+        f"{debug_round_one['max_confirmed_special_classifications']}; "
+        f"maximum missing-index keys="
+        f"{debug_round_one['max_missing_index_for_weight_count']}; "
+        f"maximum unmatched-weight share="
+        f"{debug_round_one['max_unmatched_weight_share']:.10f}."
     )
     result = gate_a(write_outputs=True)
     print(
