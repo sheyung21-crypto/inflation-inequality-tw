@@ -1,7 +1,15 @@
 {
-  "external_gate_pass": false,
-  "external_threshold_pp": 0.05,
   "files": [
+    {
+      "bytes": 1745,
+      "path": "results/gate_a_diagnostics.csv",
+      "sha256": "2bdc8ba90c25111a120f13488a4c417e5335aad837e636871cd25eade04b7890"
+    },
+    {
+      "bytes": 5708,
+      "path": "results/gate_a_monthly.csv",
+      "sha256": "9a64ba5fe69b74ad7e529b1e7d581a5d383a1f14b3eabedd725936a59688426e"
+    },
     {
       "bytes": 2738,
       "path": "results/tables/table_01_concordance_quality.csv",
@@ -18,5 +26,8 @@
       "sha256": "9752695fc29f2341642592ec0ba43548e03d66611c325a4c08b4c1f73a3158d6"
     }
   ],
+  "gate_a_definition_aligned_start": "2018-12",
+  "gate_a_pass": false,
+  "gate_a_threshold_pp": 0.02,
   "generated_at": "2026-08-09"
 }

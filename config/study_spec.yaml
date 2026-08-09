@@ -5,6 +5,8 @@ author_email: "sheyung21@gmail.com"
 cpi_official_base: "民國110年=100"
 study_index_base: "2018年=100"
 weight_reference_year: 2018
+main_index_formula: "laspeyres_annual_chained"
+sensitivity_index_formula: "laspeyres_fixed_base"
 
 price_start: "2018-01"
 price_end: "2025-12"
@@ -20,7 +22,8 @@ thresholds:
   target_hies_years: 8
   maximum_unmatched_expenditure_share: 0.20
   limitation_excluded_share: 0.05
-  external_max_absolute_yoy_difference_pp: 0.05
+  gate_a_max_absolute_yoy_difference_pp: 0.02
+  gate_b_residual_max_share: 0.30
 
 inference:
   confidence_level: 0.95
@@ -31,4 +34,3 @@ inference:
 determinism:
   csv_float_decimals: 10
   sort_keys: true
-

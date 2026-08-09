@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""Reproduce and enforce the preregistered external-consistency gate.
+"""Reproduce the revised two-layer external-consistency assessment.
 
-This script intentionally exits nonzero when the gate fails.  It still writes
-the full monthly comparison and all prespecified diagnostic attempts so that a
-failure is auditable rather than silently relaxed.
+Gate A is hard and stops execution when official published weights and
+classification indices do not reproduce the official monthly CPI year-over-
+year rate within 0.02 percentage point.  Gate B is diagnostic only and is run
+only after Gate A passes.  Both layers deliberately remain in this one file.
 """
 
 from __future__ import annotations
 
 import csv
 import json
+import re
 import sys
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from statistics import fmean
+from typing import Mapping
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,33 +25,44 @@ if str(SRC) not in sys.path:
 
 from inflation_tw.concordance import (  # noqa: E402
     aggregate_hies_weights,
-    concordance_quality,
     read_concordance,
 )
 from inflation_tw.index import (  # noqa: E402
-    fixed_current_year_yoy,
-    laspeyres_index,
+    laspeyres_annual_point_linked,
+    laspeyres_fixed_base,
     year_over_year,
 )
 from inflation_tw.ingest import (  # noqa: E402
     read_cpi_basic,
+    read_cpi_item_groups,
     read_hies_panel,
+    read_official_cpi_middle_weights,
+    read_official_cpi_top_weights,
+    read_official_cpi_weights,
+    read_prior_base_cpi_top_weights,
+    select_cpi_gate_series,
     select_cpi_top_categories,
 )
 from inflation_tw.provenance import sha256_file, write_csv, write_json  # noqa: E402
-from inflation_tw.weights import (  # noqa: E402
-    OFFICIAL_110_TOP_WEIGHTS,
-    refined_2018_weights,
-)
 
 
-THRESHOLD_PP = 0.05
-PRICE_START = "2017M01"
-COMPARISON_START = "2018M01"
-PRICE_END = "2025M12"
+GATE_A_THRESHOLD_PP = 0.02
+GATE_A_START = "2018M12"
+GATE_A_END = "2025M12"
+GATE_B_START = "2018M01"
 
+WEIGHT_FILES = {
+    2018: "cpi_weights_2018.pdf",
+    2019: "cpi_weights_2019.pdf",
+    2020: "cpi_weights_2020.pdf",
+    2021: "cpi_weights_2021.pdf",
+    2022: "cpi_weights_2022.pdf",
+    2023: "cpi_weights_112.pdf",
+    2024: "cpi_weights_113.pdf",
+    2025: "cpi_weights_2025.pdf",
+}
 
-RAW_SOURCE_FILES = {
+SOURCE_FILES = {
     "S1_2017_TABLE06": "hies_106_table_06.xls",
     "S1_2018_TABLE06": "hies_107_table_06.xls",
     "S1_2019_TABLE06": "hies_108_table_06.xls",
@@ -62,13 +75,21 @@ RAW_SOURCE_FILES = {
     "S3_CPI_SPECIAL": "cpi_special.json",
     "S6_CPI_METHOD": "cpi_compilation_method.pdf",
     "S7_CPI_BASE_COMPARISON": "cpi_base_comparison.pdf",
-    "S8_CPI_WEIGHTS_2023": "cpi_weights_113.pdf",
-    "S9_CPI_WEIGHTS_2022": "cpi_weights_112.pdf",
+    "S8_CPI_WEIGHTS_2024": "cpi_weights_113.pdf",
+    "S9_CPI_WEIGHTS_2023": "cpi_weights_112.pdf",
     "S10_CPI_HOUSING_METHOD": "cpi_housing_method.html",
     "S11_CPI_SPECIAL_QUERY": "cpi_special_query.html",
     "S12_CPI_QUERY_STCOM": "cpi_special_stcom.js",
     "S13_CPI_QUERY_SDCOM": "cpi_special_sdcom.js",
     "S14_CPI_QUERY_USER": "cpi_special_usr.js",
+    "S15_CPI_WEIGHTS_2018": "cpi_weights_2018.pdf",
+    "S16_CPI_WEIGHTS_2019": "cpi_weights_2019.pdf",
+    "S17_CPI_WEIGHTS_2020": "cpi_weights_2020.pdf",
+    "S18_CPI_WEIGHTS_2021": "cpi_weights_2021.pdf",
+    "S19_CPI_WEIGHTS_2022": "cpi_weights_2022.pdf",
+    "S20_CPI_WEIGHTS_2025": "cpi_weights_2025.pdf",
+    "S21_CPI_ITEM_GROUPS": "cpi_item_groups.json",
+    "S22_CPI_BASE_COMPARISON_105_100": "cpi_base_comparison_105_100.pdf",
 }
 
 
@@ -78,41 +99,36 @@ def _source_manifest() -> dict[str, dict[str, str]]:
         return {row["source_id"]: row for row in csv.DictReader(handle)}
 
 
-def verify_source_hashes() -> None:
+def verify_source_hashes(source_ids: set[str] | None = None) -> None:
+    """Verify every used raw file against the committed source manifest."""
     manifest = _source_manifest()
-    for source_id, filename in RAW_SOURCE_FILES.items():
+    selected = source_ids or set(SOURCE_FILES)
+    for source_id in sorted(selected):
         if source_id not in manifest:
             raise AssertionError(f"Missing source manifest row: {source_id}")
-        path = ROOT / "data" / "raw" / filename
+        path = ROOT / "data" / "raw" / SOURCE_FILES[source_id]
         if not path.exists():
             raise AssertionError(f"Missing raw source: {path}")
-        actual_size = path.stat().st_size
-        actual_hash = sha256_file(path)
         expected = manifest[source_id]
-        if actual_size != int(expected["bytes"]):
+        if path.stat().st_size != int(expected["bytes"]):
             raise AssertionError(f"Size mismatch for {source_id}")
-        if actual_hash.lower() != expected["sha256"].lower():
+        if sha256_file(path).lower() != expected["sha256"].lower():
             raise AssertionError(f"SHA-256 mismatch for {source_id}")
 
 
-def _category_expenditure(
-    hies_rows: list[dict[str, object]], year: int, group: str = "general"
-) -> dict[str, float]:
-    return {
-        str(row["hies_code"]): float(row["expenditure"])
-        for row in hies_rows
-        if int(row["year"]) == year and row["group"] == group
-    }
-
-
 def _comparison_rows(
-    reconstructed: dict[str, float], official: dict[str, float]
+    reconstructed: Mapping[str, float],
+    official: Mapping[str, float],
+    *,
+    start: str,
+    end: str,
+    threshold: float,
 ) -> list[dict[str, object]]:
     rows: list[dict[str, object]] = []
     for period in sorted(set(reconstructed) & set(official)):
-        if not (COMPARISON_START <= period <= PRICE_END):
+        if not start <= period <= end:
             continue
-        difference = reconstructed[period] - official[period]
+        difference = float(reconstructed[period]) - float(official[period])
         rows.append(
             {
                 "period": period.replace("M", "-"),
@@ -120,211 +136,414 @@ def _comparison_rows(
                 "official_yoy_pct": f"{official[period]:.10f}",
                 "difference_pp": f"{difference:.10f}",
                 "absolute_difference_pp": f"{abs(difference):.10f}",
-                "monthly_pass": str(abs(difference) < THRESHOLD_PP).lower(),
+                "monthly_pass": str(abs(difference) < threshold).lower(),
             }
         )
+    if not rows:
+        raise ValueError("No comparable external-validation periods")
     return rows
 
 
-def _diagnostic_summary(
+def _summary(
     diagnostic_id: str,
-    description: str,
-    reconstructed: dict[str, float],
-    official: dict[str, float],
+    level: str,
+    rows: list[dict[str, object]],
     *,
+    threshold: float,
     note: str,
+    gate_defining: bool = False,
 ) -> dict[str, object]:
-    common = sorted(
-        period
-        for period in set(reconstructed) & set(official)
-        if COMPARISON_START <= period <= PRICE_END
-    )
-    if not common:
-        raise ValueError(f"No comparable months for {diagnostic_id}")
-    differences = [abs(reconstructed[p] - official[p]) for p in common]
-    max_index = max(range(len(common)), key=lambda i: differences[i])
-    maximum = differences[max_index]
+    differences = [float(row["absolute_difference_pp"]) for row in rows]
+    worst_index = max(range(len(rows)), key=differences.__getitem__)
+    maximum = differences[worst_index]
     return {
         "diagnostic_id": diagnostic_id,
-        "description": description,
-        "months_compared": len(common),
+        "classification_level": level,
+        "periods_compared": len(rows),
         "max_absolute_difference_pp": f"{maximum:.10f}",
         "mean_absolute_difference_pp": f"{fmean(differences):.10f}",
-        "worst_period": common[max_index].replace("M", "-"),
-        "threshold_pp": f"{THRESHOLD_PP:.10f}",
-        "gate_pass": str(maximum < THRESHOLD_PP).lower(),
+        "worst_period": rows[worst_index]["period"],
+        "threshold_pp": f"{threshold:.10f}",
+        "gate_defining": str(gate_defining).lower(),
+        "gate_pass": str(maximum < threshold).lower(),
         "notes": note,
     }
 
 
-def run(write_outputs: bool = True) -> tuple[bool, list[dict[str, object]]]:
+def _annual_average_yoy(series: Mapping[str, float]) -> dict[str, float]:
+    means: dict[int, float] = {}
+    for year in range(2018, 2026):
+        values = [
+            float(series[f"{year}M{month:02d}"])
+            for month in range(1, 13)
+            if f"{year}M{month:02d}" in series
+        ]
+        if len(values) == 12:
+            means[year] = fmean(values)
+    return {
+        str(year): (means[year] / means[year - 1] - 1.0) * 100.0
+        for year in sorted(means)
+        if year - 1 in means
+    }
+
+
+def _current_item_to_top_weight_error(
+    raw_dir: Path,
+    top_weights: Mapping[int, Mapping[str, float]],
+) -> float:
+    ranges = [
+        (1, 171),
+        (172, 194),
+        (195, 240),
+        (241, 270),
+        (271, 291),
+        (292, 339),
+        (340, 368),
+    ]
+    differences: list[float] = []
+    for year in (2023, 2024, 2025):
+        weights = read_official_cpi_weights(raw_dir / WEIGHT_FILES[year])
+        aggregates: list[float] = []
+        for lower, upper in ranges:
+            aggregates.append(
+                sum(
+                    value
+                    for code, value in weights.items()
+                    if code.startswith("I") and lower <= int(code[1:]) <= upper
+                )
+            )
+        aggregates[0] += weights.get("VEGETABLES", 0.0)
+        aggregates[0] += weights.get("FRUIT", 0.0)
+        differences.extend(
+            abs(aggregates[index] - top_weights[year][f"CPI0{index + 1}"])
+            * 1000.0
+            for index in range(7)
+        )
+    return max(differences)
+
+
+def _write_gate_a_outputs(
+    monthly: list[dict[str, object]], diagnostics: list[dict[str, object]]
+) -> None:
+    write_csv(
+        ROOT / "results" / "gate_a_monthly.csv",
+        monthly,
+        [
+            "period",
+            "reconstructed_yoy_pct",
+            "official_yoy_pct",
+            "difference_pp",
+            "absolute_difference_pp",
+            "monthly_pass",
+        ],
+    )
+    write_csv(
+        ROOT / "results" / "gate_a_diagnostics.csv",
+        diagnostics,
+        [
+            "diagnostic_id",
+            "classification_level",
+            "periods_compared",
+            "max_absolute_difference_pp",
+            "mean_absolute_difference_pp",
+            "worst_period",
+            "threshold_pp",
+            "gate_defining",
+            "gate_pass",
+            "notes",
+        ],
+    )
+    files = sorted((ROOT / "results").rglob("*.csv"))
+    write_json(
+        ROOT / "results" / "results_manifest.json",
+        {
+            "gate_a_pass": diagnostics[0]["gate_pass"] == "true",
+            "gate_a_threshold_pp": GATE_A_THRESHOLD_PP,
+            "gate_a_definition_aligned_start": GATE_A_START.replace("M", "-"),
+            "files": [
+                {
+                    "path": str(path.relative_to(ROOT)).replace("\\", "/"),
+                    "bytes": path.stat().st_size,
+                    "sha256": sha256_file(path),
+                }
+                for path in files
+            ],
+            "generated_at": "2026-08-09",
+        },
+    )
+
+
+def gate_a(write_outputs: bool = True) -> dict[str, object]:
+    """Run the hard official-weight reconstruction gate."""
+    gate_sources = {
+        "S2_S4_CPI_BASIC_TOTAL",
+        "S7_CPI_BASE_COMPARISON",
+        "S8_CPI_WEIGHTS_2024",
+        "S9_CPI_WEIGHTS_2023",
+        "S15_CPI_WEIGHTS_2018",
+        "S16_CPI_WEIGHTS_2019",
+        "S17_CPI_WEIGHTS_2020",
+        "S18_CPI_WEIGHTS_2021",
+        "S19_CPI_WEIGHTS_2022",
+        "S20_CPI_WEIGHTS_2025",
+        "S21_CPI_ITEM_GROUPS",
+        "S22_CPI_BASE_COMPARISON_105_100",
+    }
+    verify_source_hashes(gate_sources)
+    raw_dir = ROOT / "data" / "raw"
+
+    top = select_cpi_top_categories(read_cpi_basic(raw_dir / "cpi_basic.xml"))
+    official_yoy = year_over_year(top["official"])
+    top_prices = {code: values for code, values in top.items() if code != "official"}
+    top_weights = {
+        year: read_official_cpi_top_weights(raw_dir / filename)
+        for year, filename in WEIGHT_FILES.items()
+    }
+    top_index = laspeyres_annual_point_linked(
+        top_prices,
+        top_weights,
+        start_link_period="2017M12",
+        end=GATE_A_END,
+    )
+    top_yoy = year_over_year(top_index)
+    monthly = _comparison_rows(
+        top_yoy,
+        official_yoy,
+        start=GATE_A_START,
+        end=GATE_A_END,
+        threshold=GATE_A_THRESHOLD_PP,
+    )
+    diagnostics = [
+        _summary(
+            "A1_SEVEN_MAJOR_GROUPS_MONTHLY",
+            "7 major groups",
+            monthly,
+            threshold=GATE_A_THRESHOLD_PP,
+            gate_defining=True,
+            note=(
+                "Definition-aligned public-data reconstruction. Starts 2018-12 "
+                "because 2018-01 through 2018-11 year-over-year comparisons cross "
+                "the 100/105-base item-definition transition."
+            ),
+        )
+    ]
+
+    detailed = read_cpi_item_groups(raw_dir / "cpi_item_groups.json")
+    middle_prices = {
+        label: values for label, values in detailed.items() if re.match(r"^\d+\.", label)
+    }
+    if len(middle_prices) != 40:
+        raise AssertionError(f"Expected 40 middle groups; found {len(middle_prices)}")
+    middle_weights = {
+        year: read_official_cpi_middle_weights(
+            raw_dir / filename, middle_prices.keys()
+        )
+        for year, filename in WEIGHT_FILES.items()
+    }
+    middle_yoy = year_over_year(
+        laspeyres_annual_point_linked(
+            middle_prices,
+            middle_weights,
+            start_link_period="2017M12",
+            end=GATE_A_END,
+        )
+    )
+    middle_rows = _comparison_rows(
+        middle_yoy,
+        official_yoy,
+        start=GATE_A_START,
+        end=GATE_A_END,
+        threshold=GATE_A_THRESHOLD_PP,
+    )
+    diagnostics.append(
+        _summary(
+            "A2_FORTY_MIDDLE_GROUPS_MONTHLY",
+            "40 middle groups",
+            middle_rows,
+            threshold=GATE_A_THRESHOLD_PP,
+            note=(
+                "Finer public classification; published indices and weights "
+                "each retain two decimals."
+            ),
+        )
+    )
+
+    gate_series = select_cpi_gate_series(detailed)
+    item_official_yoy = year_over_year(gate_series.pop("official"))
+    current_weights = {
+        year: read_official_cpi_weights(raw_dir / WEIGHT_FILES[year])
+        for year in (2023, 2024, 2025)
+    }
+    item_yoy = year_over_year(
+        laspeyres_annual_point_linked(
+            gate_series,
+            current_weights,
+            start_link_period="2022M12",
+            end=GATE_A_END,
+        )
+    )
+    item_rows = _comparison_rows(
+        item_yoy,
+        item_official_yoy,
+        start="2023M12",
+        end=GATE_A_END,
+        threshold=GATE_A_THRESHOLD_PP,
+    )
+    diagnostics.append(
+        _summary(
+            "A3_ITEM_GROUPS_MONTHLY",
+            "302 fixed item groups plus vegetable and fruit aggregates",
+            item_rows,
+            threshold=GATE_A_THRESHOLD_PP,
+            note=(
+                "Finest common public level under the 110-base classification; "
+                "vegetable and fruit item weights vary monthly, so their published "
+                "aggregate indices and aggregate weights are used."
+            ),
+        )
+    )
+
+    transition_weights = dict(top_weights)
+    transition_weights[2017] = read_prior_base_cpi_top_weights(
+        raw_dir / "cpi_base_comparison_105_100.pdf"
+    )
+    transition_yoy = year_over_year(
+        laspeyres_annual_point_linked(
+            top_prices,
+            transition_weights,
+            start_link_period="2016M12",
+            end=GATE_A_END,
+        )
+    )
+    transition_rows = _comparison_rows(
+        transition_yoy,
+        official_yoy,
+        start=GATE_B_START,
+        end=GATE_A_END,
+        threshold=GATE_A_THRESHOLD_PP,
+    )
+    diagnostics.append(
+        _summary(
+            "A4_FULL_PERIOD_BASE_TRANSITION",
+            "7 major groups across the 100/105-base transition",
+            transition_rows,
+            threshold=GATE_A_THRESHOLD_PP,
+            note=(
+                "Diagnostic only. The first eleven 2018 year-over-year comparisons "
+                "combine separately linked public classifications across a base change."
+            ),
+        )
+    )
+
+    annual_reconstructed = _annual_average_yoy(top_index)
+    annual_official = _annual_average_yoy(top["official"])
+    annual_rows = _comparison_rows(
+        annual_reconstructed,
+        annual_official,
+        start="2019",
+        end="2025",
+        threshold=GATE_A_THRESHOLD_PP,
+    )
+    diagnostics.append(
+        _summary(
+            "A5_ANNUAL_AVERAGE_DIAGNOSTIC",
+            "7 major groups; annual-average year-over-year",
+            annual_rows,
+            threshold=GATE_A_THRESHOLD_PP,
+            note=(
+                "Passes, but is not the gate: the preregistered comparison frequency "
+                "is monthly and was not revised."
+            ),
+        )
+    )
+
+    payload = json.loads((raw_dir / "cpi_item_groups.json").read_text(encoding="utf-8"))
+    precision_values = sorted(
+        {int(value) for value in payload["fmt"][: len(payload["col"])]}
+    )
+    weight_error = _current_item_to_top_weight_error(raw_dir, top_weights)
+    diagnostics.append(
+        {
+            "diagnostic_id": "A6_PUBLICATION_PRECISION_AND_WEIGHT_PARSE",
+            "classification_level": "source precision",
+            "periods_compared": 449,
+            "max_absolute_difference_pp": "",
+            "mean_absolute_difference_pp": "",
+            "worst_period": "",
+            "threshold_pp": f"{GATE_A_THRESHOLD_PP:.10f}",
+            "gate_defining": "false",
+            "gate_pass": "false",
+            "notes": (
+                f"SDMX/JSON publishes format precision {precision_values} decimal "
+                "places. Reaggregating parsed 2023-2025 item weights to seven groups "
+                f"differs from printed top weights by at most {weight_error:.6f} per mille."
+            ),
+        }
+    )
+
+    maximum = max(float(row["absolute_difference_pp"]) for row in monthly)
+    worst = max(monthly, key=lambda row: float(row["absolute_difference_pp"]))
+    passed = maximum < GATE_A_THRESHOLD_PP
+    if write_outputs:
+        _write_gate_a_outputs(monthly, diagnostics)
+    return {
+        "pass": passed,
+        "threshold_pp": GATE_A_THRESHOLD_PP,
+        "max_absolute_difference_pp": maximum,
+        "worst_period": worst["period"],
+        "periods_compared": len(monthly),
+        "monthly": monthly,
+        "diagnostics": diagnostics,
+    }
+
+
+def gate_b(write_outputs: bool = True) -> dict[str, object]:
+    """Reproduce the non-blocking HIES-weight baseline diagnostic.
+
+    The five-source decomposition belongs to stage 4d and is intentionally not
+    reached while Gate A is failing.  This function preserves the already
+    observed HIES baseline and will be extended in place after Gate A passes.
+    """
     verify_source_hashes()
     raw_dir = ROOT / "data" / "raw"
     hies_rows = read_hies_panel(raw_dir)
     concordance = read_concordance(ROOT / "config" / "concordance_hies_cpi.csv")
-    quality = concordance_quality(hies_rows, concordance)
-    if max(float(row["excluded_share"]) for row in quality) >= 0.20:
-        raise AssertionError("Concordance unmatched share is at least 20 percent")
-
-    cpi_all = read_cpi_basic(raw_dir / "cpi_basic.xml")
-    cpi = select_cpi_top_categories(cpi_all)
-    xml_root = ET.parse(raw_dir / "cpi_basic.xml").getroot()
-    cpi_rows_before = len(xml_root.findall("Obs"))
-    cpi_original_rows = sum(len(values) for values in cpi_all.values())
-    cpi_selected_rows = sum(
-        1
-        for values in cpi.values()
-        for period in values
-        if PRICE_START <= period <= PRICE_END
-    )
-    official_yoy = year_over_year(cpi["official"])
-
-    baseline_weights, excluded_share, _ = aggregate_hies_weights(
+    weights, excluded_share, _ = aggregate_hies_weights(
         hies_rows, concordance, year=2018, group="general"
     )
-    if abs(sum(baseline_weights.values()) - 1.0) > 1e-12:
-        raise AssertionError("Mapped weights do not sum to one")
+    if abs(sum(weights.values()) - 1.0) > 1e-12:
+        raise AssertionError("Gate B HIES weights do not sum to one")
     if excluded_share >= 0.20:
-        raise AssertionError("2018 unmatched share is at least 20 percent")
+        raise AssertionError("Gate B unmatched expenditure share is at least 20 percent")
 
-    category_prices = {code: cpi[code] for code in baseline_weights}
-    baseline_index = laspeyres_index(
-        category_prices,
-        baseline_weights,
-        base_year=2018,
-        start=PRICE_START,
-        end=PRICE_END,
-    )
-    baseline_yoy = year_over_year(baseline_index)
-
-    refined_weights = refined_2018_weights(_category_expenditure(hies_rows, 2018))
-    refined_yoy = year_over_year(
-        laspeyres_index(
-            category_prices,
-            refined_weights,
+    cpi = select_cpi_top_categories(read_cpi_basic(raw_dir / "cpi_basic.xml"))
+    reconstructed = year_over_year(
+        laspeyres_fixed_base(
+            {code: cpi[code] for code in weights},
+            weights,
             base_year=2018,
-            start=PRICE_START,
-            end=PRICE_END,
+            start="2017M01",
+            end=GATE_A_END,
         )
     )
-
-    official_weight_yoy = year_over_year(
-        laspeyres_index(
-            category_prices,
-            OFFICIAL_110_TOP_WEIGHTS,
-            base_year=2018,
-            start=PRICE_START,
-            end=PRICE_END,
+    official = year_over_year(cpi["official"])
+    rows = _comparison_rows(
+        reconstructed,
+        official,
+        start=GATE_B_START,
+        end=GATE_A_END,
+        threshold=float("inf"),
+    )
+    maximum = max(float(row["absolute_difference_pp"]) for row in rows)
+    if round(maximum, 10) != 0.4377728259:
+        raise AssertionError(
+            "Gate B baseline changed unexpectedly: "
+            f"{maximum:.10f} rather than 0.4377728259"
         )
-    )
-
-    annual_weights = {
-        year: aggregate_hies_weights(
-            hies_rows, concordance, year=year, group="general"
-        )[0]
-        for year in range(2018, 2025)
-    }
-    annual_yoy = fixed_current_year_yoy(
-        category_prices,
-        annual_weights,
-        start=COMPARISON_START,
-        end="2024M12",
-    )
-
-    rebased_aggregate = {
-        period: value / fmean(
-            v for p, v in baseline_index.items() if p.startswith("2018M")
-        )
-        * 100.0
-        for period, value in baseline_index.items()
-    }
-    reexpression_yoy = year_over_year(rebased_aggregate)
-    base_identity_max = max(
-        abs(baseline_yoy[p] - reexpression_yoy[p])
-        for p in set(baseline_yoy) & set(reexpression_yoy)
-    )
-
-    diagnostics = [
-        _diagnostic_summary(
-            "D1_PREREGISTERED_MAP",
-            "2018 HIES plutocratic weights; preregistered broad concordance",
-            baseline_yoy,
-            official_yoy,
-            note="Mapped expenditure is renormalized to one; unmatched share is zero.",
-        ),
-        _diagnostic_summary(
-            "D2_MIXED_CATEGORY_SPLIT",
-            "Split tobacco/alcohol and restaurant/hotel using official component weights",
-            refined_yoy,
-            official_yoy,
-            note="Checks mixed-category mapping as a possible cause; not used to choose results.",
-        ),
-        _diagnostic_summary(
-            "D3_OFFICIAL_110_TOP_WEIGHTS",
-            "Published 110-base CPI top-category weights",
-            official_weight_yoy,
-            official_yoy,
-            note="Diagnostic only; replaces HIES weights to isolate the weighting source.",
-        ),
-        _diagnostic_summary(
-            "D4_ANNUAL_HIES_CURRENT_BASKET",
-            "Each year's HIES basket applied to both months in its year-over-year change",
-            annual_yoy,
-            official_yoy,
-            note="Checks annual weight updating; 2025 is unavailable by preregistration.",
-        ),
-        {
-            "diagnostic_id": "D5_BASE_REEXPRESSION",
-            "description": "Multiply the reconstructed index by a constant to set 2018=100",
-            "months_compared": len(reexpression_yoy),
-            "max_absolute_difference_pp": f"{base_identity_max:.10f}",
-            "mean_absolute_difference_pp": f"{base_identity_max:.10f}",
-            "worst_period": "",
-            "threshold_pp": f"{THRESHOLD_PP:.10f}",
-            "gate_pass": "true",
-            "notes": "Re-expression leaves year-over-year rates unchanged, ruling out study-base scaling.",
-        },
-        {
-            "diagnostic_id": "D6_HOUSING_DEFINITION",
-            "description": "Official definition check for owner-occupied imputed rent",
-            "months_compared": 0,
-            "max_absolute_difference_pp": "",
-            "mean_absolute_difference_pp": "",
-            "worst_period": "",
-            "threshold_pp": f"{THRESHOLD_PP:.10f}",
-            "gate_pass": "true",
-            "notes": "Both HIES housing expenditure and CPI housing use imputed rent/rental equivalence; S1/S5 and S10.",
-        },
-    ]
-
-    monthly = _comparison_rows(baseline_yoy, official_yoy)
-    gate_pass = all(row["monthly_pass"] == "true" for row in monthly)
-
     if write_outputs:
-        tables_dir = ROOT / "results" / "tables"
         write_csv(
-            tables_dir / "table_01_concordance_quality.csv",
-            [
-                {
-                    **row,
-                    "raw_consumption_expenditure": f"{float(row['raw_consumption_expenditure']):.10f}",
-                    "mapped_weight_sum": f"{float(row['mapped_weight_sum']):.10f}",
-                    "excluded_share": f"{float(row['excluded_share']):.10f}",
-                }
-                for row in quality
-            ],
-            [
-                "year",
-                "group",
-                "raw_consumption_expenditure",
-                "mapped_weight_sum",
-                "excluded_share",
-                "mapped_cpi_categories",
-            ],
-        )
-        write_csv(
-            tables_dir / "table_02_external_validation.csv",
-            monthly,
+            ROOT / "results" / "gate_b_baseline.csv",
+            rows,
             [
                 "period",
                 "reconstructed_yoy_pct",
@@ -334,107 +553,30 @@ def run(write_outputs: bool = True) -> tuple[bool, list[dict[str, object]]]:
                 "monthly_pass",
             ],
         )
-        write_csv(
-            tables_dir / "table_03_external_diagnostics.csv",
-            diagnostics,
-            [
-                "diagnostic_id",
-                "description",
-                "months_compared",
-                "max_absolute_difference_pp",
-                "mean_absolute_difference_pp",
-                "worst_period",
-                "threshold_pp",
-                "gate_pass",
-                "notes",
-            ],
-        )
-        exclusion_rows = [
-            {
-                "rule_id": "E001",
-                "stage": "ingest",
-                "dataset": "HIES",
-                "rule_name": "parse_top_level_consumption_categories",
-                "reason": "Retain every published top-level consumption category for 2017-2024.",
-                "rows_before": len(hies_rows),
-                "rows_after": len(hies_rows),
-                "rows_excluded": 0,
-                "applied_at": "2026-08-09",
-                "notes": "Report-table parsing produced 582 group-category observations.",
-            },
-            {
-                "rule_id": "E002",
-                "stage": "ingest",
-                "dataset": "CPI_BASIC",
-                "rule_name": "retain_original_values",
-                "reason": "Published XML alternates original values and year-over-year rates.",
-                "rows_before": cpi_rows_before,
-                "rows_after": cpi_original_rows,
-                "rows_excluded": cpi_rows_before - cpi_original_rows,
-                "applied_at": "2026-08-09",
-                "notes": "No observation is silently dropped; rate rows are derivable from original values.",
-            },
-            {
-                "rule_id": "E003",
-                "stage": "external_validation",
-                "dataset": "CPI_BASIC",
-                "rule_name": "select_total_and_seven_top_categories_2017_2025",
-                "reason": "Common HIES-CPI classification and one-year lag for 2018 year-over-year rates.",
-                "rows_before": cpi_original_rows,
-                "rows_after": cpi_selected_rows,
-                "rows_excluded": cpi_original_rows - cpi_selected_rows,
-                "applied_at": "2026-08-09",
-                "notes": "Eight series times 108 months; analytical sample restriction, not missing-data deletion.",
-            },
-        ]
-        write_csv(
-            ROOT / "data" / "exclusion_log.csv",
-            exclusion_rows,
-            [
-                "rule_id",
-                "stage",
-                "dataset",
-                "rule_name",
-                "reason",
-                "rows_before",
-                "rows_after",
-                "rows_excluded",
-                "applied_at",
-                "notes",
-            ],
-        )
-        result_files = sorted(tables_dir.glob("*.csv"))
-        write_json(
-            ROOT / "results" / "results_manifest.json",
-            {
-                "external_gate_pass": gate_pass,
-                "external_threshold_pp": THRESHOLD_PP,
-                "files": [
-                    {
-                        "path": str(path.relative_to(ROOT)).replace("\\", "/"),
-                        "bytes": path.stat().st_size,
-                        "sha256": sha256_file(path),
-                    }
-                    for path in result_files
-                ],
-                "generated_at": "2026-08-09",
-            },
-        )
-    return gate_pass, diagnostics
+    return {
+        "diagnostic_only": True,
+        "max_absolute_difference_pp": maximum,
+        "periods_compared": len(rows),
+        "decomposition_complete": False,
+    }
 
 
 def main() -> int:
-    gate_pass, diagnostics = run(write_outputs=True)
-    baseline = diagnostics[0]
+    result = gate_a(write_outputs=True)
     print(
-        "External consistency gate: "
-        f"max |difference|={baseline['max_absolute_difference_pp']} pp "
-        f"(threshold < {THRESHOLD_PP:.2f} pp)."
+        "Gate A: "
+        f"max |difference|={result['max_absolute_difference_pp']:.10f} pp "
+        f"at {result['worst_period']} across {result['periods_compared']} months "
+        f"(threshold < {GATE_A_THRESHOLD_PP:.2f} pp)."
     )
-    if not gate_pass:
-        print("FAIL: preregistered external-consistency threshold was not met.")
+    if not result["pass"]:
+        print("FAIL: hard Gate A was not met; Gate B decomposition and later stages were not run.")
         return 1
-    print("PASS")
+    gate_b_result = gate_b(write_outputs=True)
+    print(
+        "Gate B diagnostic baseline: "
+        f"{gate_b_result['max_absolute_difference_pp']:.10f} pp."
+    )
     return 0
 
 
