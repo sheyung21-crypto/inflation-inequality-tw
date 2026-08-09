@@ -57,6 +57,11 @@
       "sha256": "b348ed197adbadd1bc0cfe849f050fa7aad782da761c688983a79f166b32dd48"
     },
     {
+      "bytes": 62162,
+      "path": "results/quintile_indices_monthly.csv",
+      "sha256": "876b4052c3e3ee92794f8ff71a72deb739fc96c85cf4d59dd411b4ba7f44af80"
+    },
+    {
       "bytes": 2879,
       "path": "results/quintile_level_invariance_monthly.csv",
       "sha256": "63fb40773b2a60aae7d8e9641398e2bcfe6694dc3a63a7d5fc43c81804770492"
@@ -65,6 +70,11 @@
       "bytes": 822,
       "path": "results/quintile_level_weight_audit.csv",
       "sha256": "88797bb1b20a7c459717322d5b4d66ba6fa86958e433d8fb75ded9ec349e309e"
+    },
+    {
+      "bytes": 7588,
+      "path": "results/quintile_weights.csv",
+      "sha256": "a136d3cb4e823c03961a9df0270f6a188256ab53f9dc9cd370271b4ed10293c7"
     },
     {
       "bytes": 10487,
@@ -95,6 +105,21 @@
       "bytes": 2314,
       "path": "results/tables/table_05_gate_b_decomposition.csv",
       "sha256": "fcc48f0fa61d187942701accae3b232cfc0a8271488f3ea30fadc2853bf732ec"
+    },
+    {
+      "bytes": 1127,
+      "path": "results/tables/table_06_quintile_inflation.csv",
+      "sha256": "ca39946daf13a0bfd39319fc029ce42522e86aed33a19c912295266cdcbf7d80"
+    },
+    {
+      "bytes": 7588,
+      "path": "results/tables/table_07_weight_audit.csv",
+      "sha256": "a136d3cb4e823c03961a9df0270f6a188256ab53f9dc9cd370271b4ed10293c7"
+    },
+    {
+      "bytes": 1011,
+      "path": "results/tables/table_08_fixed_vs_chained.csv",
+      "sha256": "cd39d50ae15bc631c407d3e22304d55aacd870adc18f345b35c956709357c7ce"
     }
   ],
   "gate_a_debug_hypotheses_all_excluded": true,
@@ -114,6 +139,12 @@
   "months_after_gate_a_worst": 26,
   "official_method_source": "S6_CPI_METHOD pages 2-4",
   "quantitative_quintile_claim_allowed": true,
+  "quintile_analysis_complete": true,
+  "quintile_main_formula": "laspeyres_annual_chained",
+  "quintile_months": 84,
+  "quintile_sensitivity_formula": "laspeyres_fixed_base",
+  "quintile_weight_rows": 48,
+  "quintile_weights_all_sum_to_one": true,
   "rounding_monte_carlo_interpretation": "rounding_sufficient_by_magnitude",
   "rounding_observed_percentile": 31.86,
   "three_round_limit_reached": true,
