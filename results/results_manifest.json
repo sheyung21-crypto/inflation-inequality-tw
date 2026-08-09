@@ -57,6 +57,11 @@
       "sha256": "b348ed197adbadd1bc0cfe849f050fa7aad782da761c688983a79f166b32dd48"
     },
     {
+      "bytes": 22242,
+      "path": "results/inference_monthly.csv",
+      "sha256": "0fd54a0a484e334681442f13e60928fa9885836e4fd8f5e1b60bc8fecd9810ea"
+    },
+    {
       "bytes": 62162,
       "path": "results/quintile_indices_monthly.csv",
       "sha256": "876b4052c3e3ee92794f8ff71a72deb739fc96c85cf4d59dd411b4ba7f44af80"
@@ -120,6 +125,16 @@
       "bytes": 1011,
       "path": "results/tables/table_08_fixed_vs_chained.csv",
       "sha256": "cd39d50ae15bc631c407d3e22304d55aacd870adc18f345b35c956709357c7ce"
+    },
+    {
+      "bytes": 22242,
+      "path": "results/tables/table_09_q1_q5_inference.csv",
+      "sha256": "0fd54a0a484e334681442f13e60928fa9885836e4fd8f5e1b60bc8fecd9810ea"
+    },
+    {
+      "bytes": 2720,
+      "path": "results/tables/table_10_pairwise_2024.csv",
+      "sha256": "807a608c5d388c89c5bf745a3d2449f9ac6431d700cbf3db3fa2245ff0df8dd8"
     }
   ],
   "gate_a_debug_hypotheses_all_excluded": true,
@@ -136,6 +151,13 @@
   "gate_b_residual_share": 0.0099467616,
   "gate_b_residual_share_pass": true,
   "generated_at": "2026-08-09",
+  "inference_bootstrap_replications": 10000,
+  "inference_complete": true,
+  "inference_covariance_source": "cross-year HIES weight covariance",
+  "inference_cross_quintile_covariance_main": 0.0,
+  "inference_family_a_tests": 84,
+  "inference_family_b_tests": 10,
+  "inference_seed": 20260809,
   "months_after_gate_a_worst": 26,
   "official_method_source": "S6_CPI_METHOD pages 2-4",
   "quantitative_quintile_claim_allowed": true,

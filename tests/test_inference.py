@@ -1,15 +1,63 @@
 import numpy as np
-import pytest
 
+from inflation_tw.inference import (
+    annual_chained_bootstrap_yoy,
+    bootstrap_two_sided_p,
+    holm_adjust,
+)
 from scripts.verify_external import (
     _rounding_monte_carlo,
     _time_structure_diagnostics,
 )
+from scripts.reproduce_all import inference_analysis, quintile_index_analysis
 
 
-@pytest.mark.skip(reason="Inference is prohibited until the external-consistency gate passes.")
-def test_inference_is_blocked_by_external_gate() -> None:
-    """Document the preregistered stop; no inferential result is fabricated."""
+def test_holm_adjustment_is_step_down_and_order_preserving() -> None:
+    adjusted = holm_adjust([0.01, 0.04, 0.03])
+    assert np.allclose(adjusted, [0.03, 0.06, 0.06])
+
+
+def test_bootstrap_year_resampling_is_seed_deterministic() -> None:
+    periods = ["2016M12"] + [
+        f"{year}M{month:02d}"
+        for year in range(2017, 2025)
+        for month in range(1, 13)
+    ]
+    prices = {
+        "a": {period: 100.0 + 0.1 * index for index, period in enumerate(periods)},
+        "b": {period: 100.0 + 0.2 * index for index, period in enumerate(periods)},
+    }
+    weights = {
+        year: {"a": 0.35 + 0.01 * (year - 2017), "b": 0.65 - 0.01 * (year - 2017)}
+        for year in range(2017, 2025)
+    }
+    first = annual_chained_bootstrap_yoy(
+        prices, weights, replications=25, rng=np.random.default_rng(12345)
+    )
+    second = annual_chained_bootstrap_yoy(
+        prices, weights, replications=25, rng=np.random.default_rng(12345)
+    )
+    assert first[0] == second[0]
+    assert np.array_equal(first[1], second[1])
+    assert np.array_equal(first[2], second[2])
+
+
+def test_bootstrap_p_value_uses_two_sided_tail() -> None:
+    assert bootstrap_two_sided_p(np.asarray([-2.0, -1.0, 1.0, 2.0])) == 1.0
+    assert bootstrap_two_sided_p(np.asarray([1.0, 2.0, 3.0])) == 0.5
+
+
+def test_preregistered_inference_has_all_families_and_intervals() -> None:
+    indices = quintile_index_analysis(write_outputs=False)
+    result = inference_analysis(
+        indices, write_outputs=False, replications=100, seed=20260809
+    )
+    assert len(result["monthly_rows"]) == 84
+    assert len(result["pair_rows"]) == 10
+    assert result["replications"] == 100
+    lower, upper = result["december_2024_bootstrap_ci"]
+    assert lower <= upper
+    assert 0.0 <= result["december_2024_bootstrap_holm_p"] <= 1.0
 
 
 def test_rounding_monte_carlo_is_seed_deterministic() -> None:

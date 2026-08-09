@@ -4,8 +4,13 @@
 from __future__ import annotations
 
 import sys
+from itertools import combinations
+from math import sqrt
 from pathlib import Path
 from statistics import fmean
+
+import numpy as np
+from scipy import stats
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +26,13 @@ from inflation_tw.index import (
     laspeyres_fixed_base,
     rebase_to_year,
     year_over_year,
+)
+from inflation_tw.inference import (
+    annual_chained_bootstrap_yoy,
+    annual_chained_delta_statistics,
+    bootstrap_two_sided_p,
+    holm_adjust,
+    normal_two_sided_p,
 )
 from inflation_tw.ingest import read_cpi_basic, read_hies_panel, select_cpi_top_categories
 from inflation_tw.provenance import write_csv
@@ -309,6 +321,244 @@ def quintile_index_analysis(write_outputs: bool = True) -> dict[str, object]:
     }
 
 
+def _mean_delta_variance(
+    delta: dict[str, object], period_indices: list[int]
+) -> float:
+    covariance = np.asarray(delta["covariance_free"], dtype=float)
+    total = 0.0
+    gradients = delta["gradients"]
+    for year in sorted(gradients):
+        gradient = np.asarray(gradients[year], dtype=float)[period_indices, :].mean(axis=0)
+        total += float(gradient @ covariance @ gradient)
+    return max(total, 0.0)
+
+
+def inference_analysis(
+    index_result: dict[str, object] | None = None,
+    *,
+    write_outputs: bool = True,
+    replications: int = 10_000,
+    seed: int = 20260809,
+) -> dict[str, object]:
+    """Run preregistered delta and year-bootstrap inference."""
+    if index_result is None:
+        index_result = quintile_index_analysis(write_outputs=False)
+    raw_dir = ROOT / "data" / "raw"
+    cpi = select_cpi_top_categories(read_cpi_basic(raw_dir / "cpi_basic.xml"))
+    prices = {code: cpi[code] for code in CPI_CODES}
+    weights_by_group = index_result["weights_by_group"]
+    quintiles = ("q1", "q2", "q3", "q4", "q5")
+
+    delta: dict[str, dict[str, object]] = {}
+    for group in quintiles:
+        delta[group] = annual_chained_delta_statistics(
+            prices, weights_by_group[group]
+        )
+
+    rng = np.random.default_rng(seed)
+    bootstrap: dict[str, np.ndarray] = {}
+    periods: list[str] | None = None
+    for group in quintiles:
+        group_periods, values, _ = annual_chained_bootstrap_yoy(
+            prices,
+            weights_by_group[group],
+            replications=replications,
+            rng=rng,
+        )
+        if periods is None:
+            periods = group_periods
+        elif group_periods != periods:
+            raise AssertionError("Bootstrap periods differ across quintiles")
+        bootstrap[group] = values
+    if periods is None:
+        raise AssertionError("Bootstrap produced no periods")
+
+    common_rng = np.random.default_rng(seed)
+    common_draws = common_rng.integers(
+        0, 8, size=(replications, 8), dtype=np.int64
+    )
+    common_bootstrap: dict[str, np.ndarray] = {}
+    for group in quintiles:
+        _, values, returned_draws = annual_chained_bootstrap_yoy(
+            prices,
+            weights_by_group[group],
+            replications=replications,
+            draws=common_draws,
+        )
+        if not np.array_equal(returned_draws, common_draws):
+            raise AssertionError("Common-shock bootstrap did not preserve year draws")
+        common_bootstrap[group] = values
+
+    q1_point = np.asarray(delta["q1"]["point"], dtype=float)
+    q5_point = np.asarray(delta["q5"]["point"], dtype=float)
+    point_gap = q1_point - q5_point
+    q1_se = np.asarray(delta["q1"]["standard_error"], dtype=float)
+    q5_se = np.asarray(delta["q5"]["standard_error"], dtype=float)
+    delta_se = np.sqrt(q1_se**2 + q5_se**2)
+    delta_p = normal_two_sided_p(point_gap, delta_se)
+    delta_holm = holm_adjust(delta_p)
+    z = float(stats.norm.ppf(0.975))
+
+    bootstrap_gap = bootstrap["q1"] - bootstrap["q5"]
+    common_gap = common_bootstrap["q1"] - common_bootstrap["q5"]
+    bootstrap_se = np.std(bootstrap_gap, axis=0, ddof=1)
+    bootstrap_lower, bootstrap_upper = np.quantile(
+        bootstrap_gap, [0.025, 0.975], axis=0
+    )
+    bootstrap_p = np.asarray(
+        [bootstrap_two_sided_p(bootstrap_gap[:, index]) for index in range(len(periods))]
+    )
+    bootstrap_holm = holm_adjust(bootstrap_p)
+    common_se = np.std(common_gap, axis=0, ddof=1)
+    common_lower, common_upper = np.quantile(
+        common_gap, [0.025, 0.975], axis=0
+    )
+
+    monthly_rows: list[dict[str, object]] = []
+    for index, period in enumerate(periods):
+        monthly_rows.append(
+            {
+                "period": period.replace("M", "-"),
+                "q1_yoy_pct": f"{q1_point[index]:.10f}",
+                "q5_yoy_pct": f"{q5_point[index]:.10f}",
+                "q1_minus_q5_pp": f"{point_gap[index]:.10f}",
+                "delta_se_zero_covariance_pp": f"{delta_se[index]:.10f}",
+                "delta_ci_lower_pp": f"{point_gap[index] - z * delta_se[index]:.10f}",
+                "delta_ci_upper_pp": f"{point_gap[index] + z * delta_se[index]:.10f}",
+                "delta_p_value": f"{delta_p[index]:.10f}",
+                "delta_holm_p_value_family_a": f"{delta_holm[index]:.10f}",
+                "bootstrap_se_pp": f"{bootstrap_se[index]:.10f}",
+                "bootstrap_ci_lower_pp": f"{bootstrap_lower[index]:.10f}",
+                "bootstrap_ci_upper_pp": f"{bootstrap_upper[index]:.10f}",
+                "bootstrap_p_value": f"{bootstrap_p[index]:.10f}",
+                "bootstrap_holm_p_value_family_a": f"{bootstrap_holm[index]:.10f}",
+                "positive_covariance_se_lower_bound_pp": f"{abs(q1_se[index] - q5_se[index]):.10f}",
+                "negative_covariance_se_upper_bound_pp": f"{q1_se[index] + q5_se[index]:.10f}",
+                "common_year_shock_bootstrap_se_pp": f"{common_se[index]:.10f}",
+                "common_year_shock_ci_lower_pp": f"{common_lower[index]:.10f}",
+                "common_year_shock_ci_upper_pp": f"{common_upper[index]:.10f}",
+                "replications": replications,
+                "seed": seed,
+            }
+        )
+
+    year_2024_indices = list(range(72, 84))
+    mean_point = {
+        group: float(np.mean(np.asarray(delta[group]["point"])[year_2024_indices]))
+        for group in quintiles
+    }
+    mean_variance = {
+        group: _mean_delta_variance(delta[group], year_2024_indices)
+        for group in quintiles
+    }
+    mean_bootstrap = {
+        group: np.mean(bootstrap[group][:, year_2024_indices], axis=1)
+        for group in quintiles
+    }
+    mean_common = {
+        group: np.mean(common_bootstrap[group][:, year_2024_indices], axis=1)
+        for group in quintiles
+    }
+
+    pair_work: list[dict[str, object]] = []
+    pair_delta_p: list[float] = []
+    pair_boot_p: list[float] = []
+    for group_a, group_b in combinations(quintiles, 2):
+        estimate = mean_point[group_a] - mean_point[group_b]
+        se_a = sqrt(mean_variance[group_a])
+        se_b = sqrt(mean_variance[group_b])
+        standard_error = sqrt(mean_variance[group_a] + mean_variance[group_b])
+        delta_pair_p = float(normal_two_sided_p(
+            np.asarray([estimate]), np.asarray([standard_error])
+        )[0])
+        boot_gap = mean_bootstrap[group_a] - mean_bootstrap[group_b]
+        common_pair_gap = mean_common[group_a] - mean_common[group_b]
+        boot_pair_p = bootstrap_two_sided_p(boot_gap)
+        pair_delta_p.append(delta_pair_p)
+        pair_boot_p.append(boot_pair_p)
+        pair_work.append(
+            {
+                "comparison": f"{group_a}-{group_b}",
+                "group_a_mean_2024_yoy_pct": f"{mean_point[group_a]:.10f}",
+                "group_b_mean_2024_yoy_pct": f"{mean_point[group_b]:.10f}",
+                "difference_pp": f"{estimate:.10f}",
+                "delta_se_zero_covariance_pp": f"{standard_error:.10f}",
+                "delta_ci_lower_pp": f"{estimate - z * standard_error:.10f}",
+                "delta_ci_upper_pp": f"{estimate + z * standard_error:.10f}",
+                "delta_p_value": f"{delta_pair_p:.10f}",
+                "bootstrap_se_pp": f"{np.std(boot_gap, ddof=1):.10f}",
+                "bootstrap_ci_lower_pp": f"{np.quantile(boot_gap, 0.025):.10f}",
+                "bootstrap_ci_upper_pp": f"{np.quantile(boot_gap, 0.975):.10f}",
+                "bootstrap_p_value": f"{boot_pair_p:.10f}",
+                "positive_covariance_se_lower_bound_pp": f"{abs(se_a - se_b):.10f}",
+                "negative_covariance_se_upper_bound_pp": f"{se_a + se_b:.10f}",
+                "common_year_shock_bootstrap_se_pp": f"{np.std(common_pair_gap, ddof=1):.10f}",
+                "replications": replications,
+                "seed": seed,
+            }
+        )
+    pair_delta_holm = holm_adjust(pair_delta_p)
+    pair_boot_holm = holm_adjust(pair_boot_p)
+    pair_rows: list[dict[str, object]] = []
+    for index, row in enumerate(pair_work):
+        pair_rows.append(
+            {
+                **row,
+                "delta_holm_p_value_family_b": f"{pair_delta_holm[index]:.10f}",
+                "bootstrap_holm_p_value_family_b": f"{pair_boot_holm[index]:.10f}",
+            }
+        )
+
+    if write_outputs:
+        monthly_fields = list(monthly_rows[0])
+        pair_fields = list(pair_rows[0])
+        write_csv(
+            ROOT / "results" / "inference_monthly.csv",
+            monthly_rows,
+            monthly_fields,
+        )
+        write_csv(
+            ROOT / "results" / "tables" / "table_09_q1_q5_inference.csv",
+            monthly_rows,
+            monthly_fields,
+        )
+        write_csv(
+            ROOT / "results" / "tables" / "table_10_pairwise_2024.csv",
+            pair_rows,
+            pair_fields,
+        )
+        _refresh_results_manifest(
+            {
+                "inference_complete": True,
+                "inference_covariance_source": "cross-year HIES weight covariance",
+                "inference_cross_quintile_covariance_main": 0.0,
+                "inference_bootstrap_replications": replications,
+                "inference_seed": seed,
+                "inference_family_a_tests": len(monthly_rows),
+                "inference_family_b_tests": len(pair_rows),
+            }
+        )
+
+    final_row = monthly_rows[-1]
+    return {
+        "monthly_rows": monthly_rows,
+        "pair_rows": pair_rows,
+        "delta": delta,
+        "bootstrap": bootstrap,
+        "common_bootstrap": common_bootstrap,
+        "replications": replications,
+        "seed": seed,
+        "december_2024_gap_pp": float(final_row["q1_minus_q5_pp"]),
+        "december_2024_bootstrap_ci": (
+            float(final_row["bootstrap_ci_lower_pp"]),
+            float(final_row["bootstrap_ci_upper_pp"]),
+        ),
+        "december_2024_bootstrap_holm_p": float(
+            final_row["bootstrap_holm_p_value_family_a"]
+        ),
+    }
+
+
 def main() -> int:
     _clear_generated_results()
     status = verify_external_main()
@@ -321,6 +571,14 @@ def main() -> int:
         f"weights pass={analysis['weight_checks_pass']}; "
         f"2024-12 Q1-Q5 gap="
         f"{analysis['december_2024_q1_minus_q5_pp']:.10f} pp."
+    )
+    inference = inference_analysis(analysis, write_outputs=True)
+    print(
+        "Inference: "
+        f"bootstrap replications={inference['replications']}; "
+        f"2024-12 gap={inference['december_2024_gap_pp']:.10f} pp; "
+        f"bootstrap 95% CI={inference['december_2024_bootstrap_ci']}; "
+        f"family-A Holm p={inference['december_2024_bootstrap_holm_p']:.10f}."
     )
     return 0
 
