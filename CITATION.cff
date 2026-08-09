@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "若使用本研究、程式或重建結果，請引用下列工作論文。"
+title: "臺灣所得分位通膨差異與公開資料可重建性的階層稽核：2018--2024 年的年度連鎖指數證據"
+type: article
+authors:
+  - family-names: Yang
+    given-names: She-Yung
+    alias: 楊世永
+    email: sheyung21@gmail.com
+version: 1.0.0
+date-released: 2026-08-09
+license: MIT
+keywords:
+  - inflation inequality
+  - household expenditure survey
+  - consumer price index
+  - Taiwan
+  - reproducibility audit

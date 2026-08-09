@@ -367,6 +367,91 @@ def read_hies_panel(raw_dir: Path) -> list[dict[str, object]]:
     return rows
 
 
+def read_hies_parent_panel(raw_dir: Path) -> list[dict[str, object]]:
+    """Read the exact published top-level HIES cells for legacy diagnostics.
+
+    The main analysis uses the mutually exclusive public leaf cells.  This
+    companion reader preserves the originally recorded 12/13-parent-cell
+    diagnostic without replacing published parent values by rounded child sums.
+    """
+    try:
+        import xlrd
+    except ImportError as exc:  # pragma: no cover - dependency guard
+        raise RuntimeError("xlrd is required to parse the official XLS files") from exc
+
+    parent_row_indexes = {
+        "F01": 10,
+        "F02": 11,
+        "F03": 12,
+        "F04": 13,
+        "F05": 16,
+        "F06": 17,
+        "F07": 18,
+        "F08": 23,
+        "F09": 24,
+        "F10": 29,
+        "F11": 30,
+        "F12": 31,
+    }
+    rows: list[dict[str, object]] = []
+    for roc_year in range(106, 111):
+        year = roc_year + 1911
+        sheet = xlrd.open_workbook(
+            str(raw_dir / f"hies_{roc_year}_table_06.xls")
+        ).sheet_by_index(1)
+        for code, row_index in parent_row_indexes.items():
+            for offset, group in enumerate(HIES_COLUMNS, start=1):
+                rows.append(
+                    {
+                        "year": year,
+                        "hies_code": code,
+                        "group": group,
+                        "expenditure": _as_float(sheet.cell_value(row_index, offset)),
+                    }
+                )
+    for roc_year in range(111, 114):
+        year = roc_year + 1911
+        low_text, high_text = _find_hies_pdf_pages(
+            raw_dir / f"hies_{roc_year}_report.pdf"
+        )
+        low: dict[int, tuple[float, float, float]] = {}
+        high: dict[int, tuple[float, float, float]] = {}
+        for line in low_text.splitlines():
+            match = _LOW_CATEGORY.match(line)
+            if match:
+                number = int(match.group(1))
+                if 1 <= number <= (13 if year >= 2024 else 12):
+                    low[number] = tuple(_as_float(value) for value in match.groups()[1:])
+        for line in high_text.splitlines():
+            match = _HIGH_CATEGORY.match(line)
+            if match:
+                code_match = re.search(r"\s(\d{1,2})\.", line)
+                if code_match:
+                    number = int(code_match.group(1))
+                    if 1 <= number <= (13 if year >= 2024 else 12):
+                        high[number] = tuple(_as_float(value) for value in match.groups())
+        expected = set(range(1, 14 if year >= 2024 else 13))
+        if set(low) != expected or set(high) != expected:
+            raise ValueError(f"HIES parent-cell parse mismatch for {year}")
+        for number in sorted(expected):
+            code = f"F{number:02d}"
+            for group, value in zip(HIES_COLUMNS, (*low[number], *high[number])):
+                rows.append(
+                    {
+                        "year": year,
+                        "hies_code": code,
+                        "group": group,
+                        "expenditure": value,
+                    }
+                )
+    expected_rows = 7 * len(HIES_COLUMNS) * 12 + len(HIES_COLUMNS) * 13
+    if len(rows) != expected_rows:
+        raise AssertionError(
+            f"Unexpected HIES parent-panel length: {len(rows)} != {expected_rows}"
+        )
+    return rows
+
+
 def _hies_imputed_rows_from_values(
     *,
     year: int,

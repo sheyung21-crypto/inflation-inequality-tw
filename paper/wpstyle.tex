@@ -1,0 +1,121 @@
+% =====================================================================
+%  wpstyle.tex — 共用工作論文版式（XeLaTeX）
+%  單欄 A4｜booktabs 三線表｜無彩色｜Noto Serif CJK TC
+%  編譯：xelatex f ; xelatex f ; python3 fixtounicode.py f.pdf
+% =====================================================================
+\usepackage{geometry}
+\geometry{a4paper,left=2.9cm,right=2.9cm,top=3.0cm,bottom=3.0cm}
+
+\usepackage{fontspec}
+\IfFileExists{.font-cache/NotoSerifCJKtc-Regular.otf}{
+  \setmainfont{NotoSerifCJKtc-Regular.otf}[
+    Path           = ./.font-cache/,
+    BoldFont       = NotoSerifCJKtc-Bold.otf,
+    ItalicFont     = texgyretermes-italic.otf,
+    BoldItalicFont = texgyretermes-bolditalic.otf,
+    Ligatures      = TeX]
+  \setsansfont{NotoSansCJKtc-Regular.otf}[
+    Path=./.font-cache/,
+    BoldFont=NotoSansCJKtc-Bold.otf]
+}{
+  \setmainfont{Noto Serif CJK TC}[
+    BoldFont       = Noto Serif CJK TC Bold,
+    ItalicFont     = TeX Gyre Termes Italic,
+    BoldItalicFont = TeX Gyre Termes Bold Italic,
+    Ligatures      = TeX]
+  \setsansfont{Noto Sans CJK TC}[BoldFont=Noto Sans CJK TC Bold]
+}
+\IfFileExists{.font-cache/lmmono10-regular.otf}{
+  \setmonofont{lmmono10-regular.otf}[Path=./.font-cache/,Scale=0.90]
+}{
+  \setmonofont{Latin Modern Mono}[Scale=0.90]
+}
+
+\XeTeXlinebreaklocale "zh"
+\XeTeXlinebreakskip = 0pt plus 0.06em minus 0.02em
+
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{tabularx}
+\usepackage{multirow}
+\usepackage{graphicx}
+\usepackage{setspace}
+\usepackage{ragged2e}
+\usepackage{enumitem}
+\setlist{leftmargin=2.2em,topsep=4pt,itemsep=2pt,parsep=0pt}
+
+\usepackage[hang,flushmargin,bottom]{footmisc}
+\setlength{\footnotemargin}{1em}
+
+\usepackage[labelsep=period,font=small,labelfont=bf,justification=justified]{caption}
+\captionsetup[table]{skip=4pt,position=top}
+\captionsetup[figure]{skip=6pt,position=bottom}
+
+\usepackage{titlesec}
+\titleformat{\section}{\normalfont\bfseries\large}{\thesection}{0.7em}{}
+\titleformat{\subsection}{\normalfont\bfseries\normalsize}{\thesubsection}{0.7em}{}
+\titleformat{\subsubsection}{\normalfont\bfseries\small}{\thesubsubsection}{0.7em}{}
+\titlespacing*{\section}{0pt}{2.4ex plus .6ex}{1.2ex}
+\titlespacing*{\subsection}{0pt}{1.9ex plus .5ex}{0.85ex}
+\titlespacing*{\subsubsection}{0pt}{1.5ex plus .4ex}{0.7ex}
+
+\usepackage[hidelinks,unicode,breaklinks=true]{hyperref}
+\hypersetup{colorlinks=false,pdfborder={0 0 0}}
+\usepackage{url}
+\urlstyle{tt}
+\Urlmuskip=0mu
+\def\UrlBreaks{\do\/\do.\do=\do?\do\&\do\_}
+
+\usepackage{natbib}
+\bibpunct{(}{)}{;}{a}{}{,}
+\setlength{\bibsep}{2.5pt plus 0.3ex}
+
+\setlength{\parindent}{2em}
+\setlength{\parskip}{0pt}
+\renewcommand{\baselinestretch}{1.22}
+\renewcommand{\arraystretch}{1.18}
+\setlength{\tabcolsep}{5pt}
+\setlength{\skip\footins}{5mm}
+\setlength{\emergencystretch}{1.5em}
+\hyphenpenalty=1500
+\tolerance=1500
+
+\usepackage{fancyhdr}
+\pagestyle{fancy}\fancyhf{}
+\renewcommand{\headrulewidth}{0pt}
+\fancyfoot[C]{\small\thepage}
+\fancypagestyle{plain}{\fancyhf{}\renewcommand{\headrulewidth}{0pt}\fancyfoot[C]{\small\thepage}}
+
+\newcommand{\wptitle}[1]{{\centering\bfseries\LARGE #1\par}\vspace{0.6em}}
+\newcommand{\wpsubtitle}[1]{{\centering\large #1\par}\vspace{1.8em}}
+\newcommand{\wpauthor}[2]{{\centering\large #1\par\vspace{0.4em}{\small #2}\par}\vspace{1.1em}}
+\newcommand{\wpdate}[1]{{\centering\small #1\par}\vspace{2.0em}}
+
+\newenvironment{wpabstract}
+  {{\centering\bfseries 摘\quad 要\par}\vspace{0.4em}%
+   \begin{quote}\small\setlength{\parindent}{1.8em}}
+  {\end{quote}\vspace{0.5em}}
+
+\newcommand{\keywords}[1]{\begin{quote}\small\noindent\textbf{關鍵詞}：#1\end{quote}\vspace{-0.4em}}
+\newcommand{\jel}[1]{\begin{quote}\small\noindent\textbf{JEL 分類}：#1\end{quote}}
+
+\newenvironment{tabnote}[1][\linewidth]
+  {\par\vspace{3pt}\begin{minipage}{#1}\footnotesize\setlength{\parindent}{0pt}\textbf{說明}：}
+  {\end{minipage}\par\vspace{2pt}}
+
+\newcommand{\ttt}[1]{\texttt{\small #1}}
+
+% Project-specific compatibility additions; the shared visual system above is unchanged.
+\usepackage{float}
+\usepackage{threeparttable}
+\newcommand{\result}[4]{\allowbreak#4\allowbreak}
+\newcommand{\externalresult}[4]{\allowbreak#4\allowbreak}
+\newcommand{\pp}{個百分點}
+\newcommand{\ci}[2]{[#1,\ #2]}
+\newcommand{\yes}{通過}
+\newcommand{\no}{未通過}
+\newenvironment{keybox}
+  {\begin{center}\begin{minipage}{0.94\textwidth}\hrule\vspace{0.55em}}
+  {\vspace{0.55em}\hrule\end{minipage}\end{center}}

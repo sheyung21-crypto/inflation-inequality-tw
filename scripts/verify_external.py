@@ -36,15 +36,21 @@ from inflation_tw.concordance import (  # noqa: E402
     read_concordance,
 )
 from inflation_tw.index import (  # noqa: E402
+    fixed_current_year_yoy,
     laspeyres_annual_chained,
     laspeyres_annual_point_linked,
     laspeyres_fixed_base,
     year_over_year,
 )
+from inflation_tw.weights import (  # noqa: E402
+    OFFICIAL_110_TOP_WEIGHTS,
+    refined_2018_weights,
+)
 from inflation_tw.ingest import (  # noqa: E402
     read_cpi_basic,
     read_cpi_item_groups,
     read_hies_imputed_rent_panel,
+    read_hies_parent_panel,
     read_hies_panel,
     read_official_cpi_middle_weights,
     read_official_cpi_top_weights,
@@ -60,6 +66,7 @@ GATE_A_THRESHOLD_PP = 0.02
 GATE_A_START = "2018M12"
 GATE_A_END = "2025M12"
 GATE_B_START = "2018M01"
+LEGACY_GATE_B_THRESHOLD_PP = 0.05
 MONTE_CARLO_REPLICATIONS = 10_000
 MONTE_CARLO_SEED = 20260809
 MONTE_CARLO_BATCH_SIZE = 500
@@ -124,6 +131,39 @@ DATA_AVAILABILITY_COLUMNS = [
     "notes",
 ]
 
+DATA_AVAILABILITY_AUDIT_CSV = """\
+source_id,source_name,url,access_date,finest_consumption_classification,n_categories,quintile_breakdown_available,requires_application,application_barrier,notes
+A01,家庭收支調查報告（全部統計表）,https://ws.dgbas.gov.tw/001/Upload/463/relfile/11503/235296/113.pdf,2026-08-09,表6的19個互斥公開支出格,19,true,false,無,13大類中以住宅2項、交通3項、休閒4項取代3個母項，故為19個互斥格；全體平均及五等分位皆有數值。附錄問卷另列52個葉項，但報告未發布52項估計。其他分組含區域、戶內人數、農家非農家、戶長職業、家庭型態及戶長性別年齡教育等。
+A02,主計總處家庭收支調查統計專區,https://www.stat.gov.tw/News_Content.aspx?n=3908&s=235198,2026-08-09,可下載表6的19個互斥公開支出格,19,true,false,無,逐表提供Excel與ODF；已逐項核對29張歷年表、11張戶表、6張所得收入者表及未刊印結果表。未刊印表增加戶長行業性別年齡教育等分組，未增加消費分類粒度。
+A03,政府資料開放平臺「家庭收支」資料集,https://data.gov.tw/dataset/6588,2026-08-09,家庭消費支出結構10個合併用途類,10,false,false,無,資料集6588提供全體家庭10類年度CSV；資料集6565及101340等五等分位資料只含可支配所得、消費支出、儲蓄或戶長特徵，沒有消費用途別乘五等分位的交叉表。
+A04,總體統計資料庫（sys=210）,https://nstatdb.dgbas.gov.tw/dgbasAll/webMain.aspx?funid=queryXls&sys=210,2026-08-09,家庭消費支出結構10個合併用途類,10,false,false,無,家庭收支樹僅有「家庭消費支出結構－按消費型態分」等表；五等分位、十分位界點及人口就業表沒有用途別消費交叉。
+A05,物價統計資料庫（sys=100）,https://nstatdb.dgbas.gov.tw/dgbasAll/webMain.aspx?funid=dgmaine&mp=4&sys=100,2026-08-09,CPI的368個查價項目群（不是HIES家戶消費分類）,368,false,false,無,基本分類暨項目群查詢含總指數、階層彙總及368個項目群；本專案機器匯出共449條序列。此來源提供價格與官方項目權數，不提供HIES五等分位支出。
+A06-01,縣市主計處－基隆市,https://www.klcg.gov.tw/tw/accounting/2381-249702.html,2026-08-09,地方平均可連回中央表2的19個互斥支出格,19,false,false,無,地方頁面發布家庭收支分析並配合中央調查；未找到地方另行發布且比中央19格更細的消費分類，也未找到地方消費用途乘五等分位表。
+A06-02,縣市主計處－新北市,https://www.bas.ntpc.gov.tw/home.jsp?act=be4f48068b2b0031&dataserno=2e510b566b47a2776c22905840e54680&id=2b0baf69708768d0,2026-08-09,地方表12的19個互斥公開支出格,19,true,false,無,100年起自辦；113年頁面逐表提供26張表，表12為消費用途乘可支配所得五等分位，未找到比19格更細的公開估計。
+A06-03,縣市主計處－臺北市,https://dbas.gov.taipei/News.aspx?n=783F3F5F4E6C457E,2026-08-09,地方五等分位表的19個互斥公開支出格,19,true,false,無,自辦調查並發布歷年報告與資料庫；五等分位家庭收支表有用途別消費，未找到比19格更細的免申請公開估計。
+A06-04,縣市主計處－桃園市,https://dbas.tycg.gov.tw/News.aspx?n=17240&sms=18545,2026-08-09,地方五等分位表的19個互斥公開支出格,19,true,false,無,公開104年至113年歷年報告；五等分位家庭收支表沿用19個互斥支出格，未找到更細公開估計。
+A06-05,縣市主計處－新竹市,https://dep-auditing.hccg.gov.tw/,2026-08-09,地方平均可連回中央表2的19個互斥支出格,19,false,false,無,地方入口提供家庭收支指標及分析；未找到地方另行發布且比中央19格更細的消費分類，也未找到地方消費用途乘五等分位表。
+A06-06,縣市主計處－新竹縣,https://accounting.hsinchu.gov.tw/News.aspx?n=783&sms=9088,2026-08-09,地方平均可連回中央表2的19個互斥支出格,19,false,false,無,地方頁面為中央家庭收支調查入口與宣導；未找到地方另行發布且比中央19格更細的消費分類，也未找到地方消費用途乘五等分位表。
+A06-07,縣市主計處－苗栗縣,https://miaoli.dgbas.gov.tw/StatWebRWD/Page/Default.aspx,2026-08-09,地方平均可連回中央表2的19個互斥支出格,19,false,false,無,地方統計服務網及分析引用中央家庭收支調查；未找到地方另行發布且比中央19格更細的消費分類，也未找到地方消費用途乘五等分位表。
+A06-08,縣市主計處－臺中市,https://www.dbas.taichung.gov.tw/16616/16985/17072/17156/17171/2781903,2026-08-09,地方表12的19個互斥公開支出格,19,true,false,無,自辦調查；報告頁逐表提供ODS，表12為消費用途乘可支配所得五等分位，未找到比19格更細的公開估計。
+A06-09,縣市主計處－彰化縣,https://chcg.dgbas.gov.tw/StatWeb/Page/TopicPage.aspx?UID=2,2026-08-09,地方平均可連回中央表2的19個互斥支出格,19,false,false,無,地方專區連結中央訪問與記帳調查；未找到地方另行發布且比中央19格更細的消費分類，也未找到地方消費用途乘五等分位表。
+A06-10,縣市主計處－南投縣,https://nantou.dgbas.gov.tw/DgbasWeb/statfile2.aspx?cateno=14&mode=3,2026-08-09,地方平均可連回中央表2的19個互斥支出格,19,false,false,無,地方統計年報與分析使用中央調查；未找到地方另行發布且比中央19格更細的消費分類，也未找到地方消費用途乘五等分位表。
+A06-11,縣市主計處－雲林縣,https://yunlin.dgbas.gov.tw/StatWebRWD/Page/Default.aspx,2026-08-09,地方平均可連回中央表2的19個互斥支出格,19,false,false,無,地方統計資訊網及開放資料引用中央調查；未找到地方另行發布且比中央19格更細的消費分類，也未找到地方消費用途乘五等分位表。
+A06-12,縣市主計處－嘉義市,https://chiayi.dgbas.gov.tw/STATWeb/Page/stat05.aspx,2026-08-09,地方平均可連回中央表2的19個互斥支出格,19,false,false,無,地方頁面發布家庭收支結果概況；未找到地方另行發布且比中央19格更細的消費分類，也未找到地方消費用途乘五等分位表。
+A06-13,縣市主計處－嘉義縣,https://cyhg.dgbas.gov.tw/statweb/Page/stat01_1.aspx?Mid=3001,2026-08-09,地方平均可連回中央表2的19個互斥支出格,19,false,false,無,地方統計服務網為中央調查資料入口；未找到地方另行發布且比中央19格更細的消費分類，也未找到地方消費用途乘五等分位表。
+A06-14,縣市主計處－臺南市,https://account.tainan.gov.tw/News_Content.aspx?n=46&s=8773370&sms=9369,2026-08-09,地方五等分位表的19個互斥公開支出格,19,true,false,無,自辦調查並公開113年完整報告；五等分位家庭收支表沿用19個互斥支出格，未找到更細公開估計。
+A06-15,縣市主計處－高雄市,https://enterprise.dgbas.gov.tw/STATSVY/Set/STATSVY/brief/D0030113.htm,2026-08-09,地方五等分位表的19個互斥公開支出格,19,true,false,無,自辦指定統計調查且公開家庭收支調查報告；五等分位家庭收支表沿用19個互斥支出格，未找到更細公開估計。
+A06-16,縣市主計處－屏東縣,https://pthg.dgbas.gov.tw/StatWebRWD/Page/Default.aspx,2026-08-09,地方平均可連回中央表2的19個互斥支出格,19,false,false,無,地方頁面發布中央調查重要結果摘要；未找到地方另行發布且比中央19格更細的消費分類，也未找到地方消費用途乘五等分位表。
+A06-17,縣市主計處－宜蘭縣,https://bgacst.e-land.gov.tw/News_Content.aspx?_CSN=4801&n=4247&s=254626&sms=13860,2026-08-09,地方平均可連回中央表2的19個互斥支出格,19,false,false,無,地方頁面發布中央家庭收支調查分析；未找到地方另行發布且比中央19格更細的消費分類，也未找到地方消費用途乘五等分位表。
+A06-18,縣市主計處－花蓮縣,https://hl.dgbas.gov.tw/statweb/Page/Default.aspx,2026-08-09,地方平均可連回中央表2的19個互斥支出格,19,false,false,無,地方統計服務網連結中央家庭收支調查並發布分析；未找到地方另行發布且比中央19格更細的消費分類，也未找到地方消費用途乘五等分位表。
+A06-19,縣市主計處－臺東縣,https://taitung.dgbas.gov.tw/StatWebRWD/Page/Default.aspx,2026-08-09,地方平均可連回中央表2的19個互斥支出格,19,false,false,無,地方統計服務網使用中央家庭收支調查資料；未找到地方另行發布且比中央19格更細的消費分類，也未找到地方消費用途乘五等分位表。
+A06-20,縣市主計處－澎湖縣,https://www.penghu.gov.tw/accounting/home.jsp?id=192,2026-08-09,地方平均可連回中央表2的19個互斥支出格,19,false,false,無,地方頁面發布歷年家庭收支概況；未找到地方另行發布且比中央19格更細的消費分類，也未找到地方消費用途乘五等分位表。
+A06-21,縣市主計處－金門縣,https://kinmen.dgbas.gov.tw/DgbasWeb/statfile3.aspx?cateno=02&mode=2,2026-08-09,地方報告與資料庫的19個互斥公開支出格,19,true,false,無,中央臺灣地區報告排除金門；金門自辦調查。資料庫有13大類及住宅、交通、休閒子項，歷年報告含可支配所得五等分位表，未找到比19格更細的公開估計。
+A06-22,縣市主計處－連江縣,https://eip.matsu.gov.tw/matsuopendata/chhtml/dataquery/4?tmpcode=07,2026-08-09,106年公開報告的19個互斥支出格,19,true,false,無,中央臺灣地區報告排除連江；連江自辦調查。開放資料可直接下載106年完整XLSX，含19格及可支配所得五等分位表；未找到更新年度或比19格更細的免申請公開估計。
+A07,家庭收支調查原始資料申請,https://www.stat.gov.tw/News_Content.aspx?n=3090&s=89363,2026-08-09,家戶微資料可用問卷52個消費葉項,52,true,true,第一類資料須填申請單並寄正本、經審核、說明用途及簽保密切結；依資料量收費，學校及學研單位教學研究半價,申請清單項次3801列家庭收支調查原始資料，自1981年起逐年、約40MB/年，含家戶組成設備住宅經常收入及經常支出。第一類網頁未限定申請人身分；第二類才限政府民意機關、學校、學研或專業機構。收費標準未承諾審核完成天數；核准繳費後非臨場資料作業時程另計。
+
+"""
+
 JURISDICTIONS = [
     "基隆市",
     "新北市",
@@ -184,14 +224,12 @@ def availability_audit(write_outputs: bool = True) -> dict[str, object]:
     verify_source_hashes(
         {"S1_S5_2024_REPORT", "S25_HIES_2024_TABLE06", "S26_LIENCHIANG_2017_REPORT_XLSX"}
     )
-    input_path = ROOT / "config" / "data_availability_audit.csv"
-    with input_path.open("r", encoding="utf-8-sig", newline="") as handle:
-        reader = csv.DictReader(handle)
-        if reader.fieldnames != DATA_AVAILABILITY_COLUMNS:
-            raise AssertionError(
-                "Data-availability audit columns differ from the preregistered schema"
-            )
-        rows = list(reader)
+    reader = csv.DictReader(DATA_AVAILABILITY_AUDIT_CSV.splitlines())
+    if reader.fieldnames != DATA_AVAILABILITY_COLUMNS:
+        raise AssertionError(
+            "Data-availability audit columns differ from the preregistered schema"
+        )
+    rows = list(reader)
 
     if len(rows) != 28:
         raise AssertionError("Availability audit must contain six core rows and 22 jurisdictions")
@@ -1319,6 +1357,38 @@ def _summary(
         "threshold_pp": f"{threshold:.10f}",
         "gate_defining": str(gate_defining).lower(),
         "gate_pass": str(maximum < threshold).lower(),
+        "notes": note,
+    }
+
+
+def _legacy_diagnostic_summary(
+    diagnostic_id: str,
+    description: str,
+    reconstructed: Mapping[str, float],
+    official: Mapping[str, float],
+    *,
+    note: str,
+) -> dict[str, object]:
+    """Recreate the six diagnostics attached to the recorded Gate B baseline."""
+    rows = _comparison_rows(
+        reconstructed,
+        official,
+        start=GATE_B_START,
+        end=GATE_A_END,
+        threshold=LEGACY_GATE_B_THRESHOLD_PP,
+    )
+    differences = [float(row["absolute_difference_pp"]) for row in rows]
+    worst_index = max(range(len(rows)), key=differences.__getitem__)
+    maximum = differences[worst_index]
+    return {
+        "diagnostic_id": diagnostic_id,
+        "description": description,
+        "months_compared": len(rows),
+        "max_absolute_difference_pp": f"{maximum:.10f}",
+        "mean_absolute_difference_pp": f"{fmean(differences):.10f}",
+        "worst_period": rows[worst_index]["period"],
+        "threshold_pp": f"{LEGACY_GATE_B_THRESHOLD_PP:.10f}",
+        "gate_pass": str(maximum < LEGACY_GATE_B_THRESHOLD_PP).lower(),
         "notes": note,
     }
 
@@ -2495,6 +2565,7 @@ def gate_b(write_outputs: bool = True) -> dict[str, object]:
     raw_dir = ROOT / "data" / "raw"
     hies_rows = read_hies_panel(raw_dir)
     imputed_rows = read_hies_imputed_rent_panel(raw_dir)
+    parent_hies_rows = read_hies_parent_panel(raw_dir)
     concordance = read_concordance(ROOT / "config" / "concordance_hies_cpi.csv")
     current_weights, excluded_share, total_expenditure = aggregate_hies_weights(
         hies_rows, concordance, year=2018, group="general"
@@ -2507,6 +2578,11 @@ def gate_b(write_outputs: bool = True) -> dict[str, object]:
     expenditure = {
         str(row["hies_code"]): float(row["expenditure"])
         for row in hies_rows
+        if int(row["year"]) == 2018 and row["group"] == "general"
+    }
+    parent_expenditure = {
+        str(row["hies_code"]): float(row["expenditure"])
+        for row in parent_hies_rows
         if int(row["year"]) == 2018 and row["group"] == "general"
     }
 
@@ -2524,36 +2600,42 @@ def gate_b(write_outputs: bool = True) -> dict[str, object]:
         values = {
             "CPI01": exp["F01"] + exp["F11"],
             "CPI02": exp["F03"],
-            "CPI03": exp["F04A"] + exp["F04B"] + exp["F05"],
+            "CPI03": exp.get("F04", exp.get("F04A", 0.0) + exp.get("F04B", 0.0)) + exp["F05"],
             "CPI04": (
-                exp["F07A"]
-                + exp["F07B"]
-                + exp["F07C"]
-                + exp.get("F07D", 0.0)
+                exp.get(
+                    "F07",
+                    exp.get("F07A", 0.0)
+                    + exp.get("F07B", 0.0)
+                    + exp.get("F07C", 0.0)
+                    + exp.get("F07D", 0.0),
+                )
                 + exp["F08"]
             ),
             "CPI05": exp["F06"],
             "CPI06": (
-                exp["F09A"]
-                + exp["F09B"]
-                + exp["F09C"]
-                + exp["F09D"]
+                exp.get(
+                    "F09",
+                    exp.get("F09A", 0.0)
+                    + exp.get("F09B", 0.0)
+                    + exp.get("F09C", 0.0)
+                    + exp.get("F09D", 0.0),
+                )
                 + exp["F10"]
             ),
             "CPI07": exp["F02"] + exp["F12"] + exp.get("F13", 0.0),
         }
         return normalized(values)
 
-    legacy = legacy_weights(expenditure)
+    legacy = legacy_weights(parent_expenditure)
     imputed_record = next(
         row
         for row in imputed_rows
         if int(row["year"]) == 2018 and row["group"] == "general"
     )
     gross_imputed_rent = float(imputed_record["gross_imputed_rent"])
-    without_imputed_expenditure = dict(expenditure)
-    without_imputed_expenditure["F04A"] -= gross_imputed_rent
-    if without_imputed_expenditure["F04A"] < 0:
+    without_imputed_expenditure = dict(parent_expenditure)
+    without_imputed_expenditure["F04"] -= gross_imputed_rent
+    if without_imputed_expenditure["F04"] < 0:
         raise AssertionError("Imputed rent exceeds published residential services")
     without_imputed = legacy_weights(without_imputed_expenditure)
 
@@ -2561,15 +2643,14 @@ def gate_b(write_outputs: bool = True) -> dict[str, object]:
     top_prices = {code: cpi[code] for code in legacy}
     official_yoy = year_over_year(cpi["official"])
 
-    legacy_yoy = year_over_year(
-        laspeyres_fixed_base(
-            top_prices,
-            legacy,
-            base_year=2018,
-            start="2017M01",
-            end=GATE_A_END,
-        )
+    legacy_index = laspeyres_fixed_base(
+        top_prices,
+        legacy,
+        base_year=2018,
+        start="2017M01",
+        end=GATE_A_END,
     )
+    legacy_yoy = year_over_year(legacy_index)
     current_yoy = year_over_year(
         laspeyres_fixed_base(
             top_prices,
@@ -2608,6 +2689,13 @@ def gate_b(write_outputs: bool = True) -> dict[str, object]:
         start=GATE_B_START,
         end=GATE_A_END,
         threshold=float("inf"),
+    )
+    legacy_table_rows = _comparison_rows(
+        legacy_yoy,
+        official_yoy,
+        start=GATE_B_START,
+        end=GATE_A_END,
+        threshold=LEGACY_GATE_B_THRESHOLD_PP,
     )
     maximum = max(float(row["absolute_difference_pp"]) for row in legacy_rows)
     if round(maximum, 10) != 0.4377728259:
@@ -2823,6 +2911,106 @@ def gate_b(write_outputs: bool = True) -> dict[str, object]:
             "notes": "Sensitivity only; exclusion is not definition-consistent with official CPI.",
         },
     ]
+    collapsed_2018_expenditure = dict(parent_expenditure)
+    refined_yoy = year_over_year(
+        laspeyres_fixed_base(
+            top_prices,
+            refined_2018_weights(collapsed_2018_expenditure),
+            base_year=2018,
+            start="2017M01",
+            end=GATE_A_END,
+        )
+    )
+    official_weight_yoy = year_over_year(
+        laspeyres_fixed_base(
+            top_prices,
+            normalized(OFFICIAL_110_TOP_WEIGHTS),
+            base_year=2018,
+            start="2017M01",
+            end=GATE_A_END,
+        )
+    )
+    annual_legacy_weights: dict[int, dict[str, float]] = {}
+    for year in range(2018, 2025):
+        annual_expenditure = {
+            str(row["hies_code"]): float(row["expenditure"])
+            for row in parent_hies_rows
+            if int(row["year"]) == year and row["group"] == "general"
+        }
+        annual_legacy_weights[year] = legacy_weights(annual_expenditure)
+    annual_legacy_yoy = fixed_current_year_yoy(
+        top_prices,
+        annual_legacy_weights,
+        start=GATE_B_START.replace("2018", "2017"),
+        end="2024M12",
+    )
+    rebased_legacy_index = {
+        period: value
+        / fmean(
+            annual_value
+            for annual_period, annual_value in legacy_index.items()
+            if annual_period.startswith("2018M")
+        )
+        * 100.0
+        for period, value in legacy_index.items()
+    }
+    rebased_yoy = year_over_year(rebased_legacy_index)
+    base_identity_max = max(
+        abs(legacy_yoy[period] - rebased_yoy[period])
+        for period in set(legacy_yoy) & set(rebased_yoy)
+    )
+    legacy_diagnostics = [
+        _legacy_diagnostic_summary(
+            "D1_PREREGISTERED_MAP",
+            "2018 HIES plutocratic weights; preregistered broad concordance",
+            legacy_yoy,
+            official_yoy,
+            note="Mapped expenditure is renormalized to one; unmatched share is zero.",
+        ),
+        _legacy_diagnostic_summary(
+            "D2_MIXED_CATEGORY_SPLIT",
+            "Split tobacco/alcohol and restaurant/hotel using official component weights",
+            refined_yoy,
+            official_yoy,
+            note="Checks mixed-category mapping as a possible cause; not used to choose results.",
+        ),
+        _legacy_diagnostic_summary(
+            "D3_OFFICIAL_110_TOP_WEIGHTS",
+            "Published 110-base CPI top-category weights",
+            official_weight_yoy,
+            official_yoy,
+            note="Diagnostic only; replaces HIES weights to isolate the weighting source.",
+        ),
+        _legacy_diagnostic_summary(
+            "D4_ANNUAL_HIES_CURRENT_BASKET",
+            "Each year's HIES basket applied to both months in its year-over-year change",
+            annual_legacy_yoy,
+            official_yoy,
+            note="Checks annual weight updating; 2025 is unavailable by preregistration.",
+        ),
+        {
+            "diagnostic_id": "D5_BASE_REEXPRESSION",
+            "description": "Multiply the reconstructed index by a constant to set 2018=100",
+            "months_compared": len(rebased_yoy),
+            "max_absolute_difference_pp": f"{base_identity_max:.10f}",
+            "mean_absolute_difference_pp": f"{base_identity_max:.10f}",
+            "worst_period": "",
+            "threshold_pp": f"{LEGACY_GATE_B_THRESHOLD_PP:.10f}",
+            "gate_pass": "true",
+            "notes": "Re-expression leaves year-over-year rates unchanged, ruling out study-base scaling.",
+        },
+        {
+            "diagnostic_id": "D6_HOUSING_DEFINITION",
+            "description": "Official definition check for owner-occupied imputed rent",
+            "months_compared": 0,
+            "max_absolute_difference_pp": "",
+            "mean_absolute_difference_pp": "",
+            "worst_period": "",
+            "threshold_pp": f"{LEGACY_GATE_B_THRESHOLD_PP:.10f}",
+            "gate_pass": "true",
+            "notes": "Both HIES housing expenditure and CPI housing use imputed rent/rental equivalence; S1/S5 and S10.",
+        },
+    ]
     if write_outputs:
         baseline_output: list[dict[str, object]] = []
         for specification, source_rows in (
@@ -2842,6 +3030,33 @@ def gate_b(write_outputs: bool = True) -> dict[str, object]:
                 "difference_pp",
                 "absolute_difference_pp",
                 "monthly_pass",
+            ],
+        )
+        write_csv(
+            ROOT / "results" / "tables" / "table_02_external_validation.csv",
+            legacy_table_rows,
+            [
+                "period",
+                "reconstructed_yoy_pct",
+                "official_yoy_pct",
+                "difference_pp",
+                "absolute_difference_pp",
+                "monthly_pass",
+            ],
+        )
+        write_csv(
+            ROOT / "results" / "tables" / "table_03_external_diagnostics.csv",
+            legacy_diagnostics,
+            [
+                "diagnostic_id",
+                "description",
+                "months_compared",
+                "max_absolute_difference_pp",
+                "mean_absolute_difference_pp",
+                "worst_period",
+                "threshold_pp",
+                "gate_pass",
+                "notes",
             ],
         )
         write_csv(

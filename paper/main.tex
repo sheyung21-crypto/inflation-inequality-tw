@@ -1,0 +1,437 @@
+% !TEX program = xelatex
+\documentclass[11pt,a4paper]{article}
+\input{wpstyle.tex}
+\setcitestyle{numbers}
+
+\begin{document}
+\thispagestyle{plain}
+\wptitle{臺灣所得分位通膨差異與公開資料可重建性的階層稽核}
+\wpsubtitle{2018--2024 年的年度連鎖指數證據}
+\wpauthor{楊世永}{\href{mailto:sheyung21@gmail.com}{sheyung21@gmail.com}}
+\wpdate{2026 年 8 月 9 日}
+
+\begin{wpabstract}
+本文以臺灣家庭收支調查（HIES）免申請公開表與官方消費者物價指數（CPI）建立所得五等分位通膨指數。研究先稽核七類資料來源，確認全國年報提供可直接下載、含五等分位的 \result{00}{source_id=A01}{n_categories}{19} 個消費細胞；較細的 \result{00}{source_id=A07}{n_categories}{52} 類原始資料存在，但須申請。實作驗證以官方權數配官方分類指數重建總指數，事前門檻維持最大年增率差小於 0.02 個百分點。三輪除錯排除特殊分類重疊、鍵錯配、權數年度錯置、基期接縫與地區／購買點彙總順序後，Gate A 最大絕對差仍為 \externalresult{gate_a_diagnostics.csv}{diagnostic_id=A1_SEVEN_MAJOR_GROUPS_MONTHLY}{max_absolute_difference_pp}{0.0453475118} 個百分點，故如實報告為未通過。依預先修訂的分流規則，7、40 與 304 層級的 Q1--Q5 差距最大相對 RMS 差為 \result{04}{comparison=OVERALL_MAX_PAIRWISE}{relative_rms_difference}{0.0964854802}，低於 20\%，因而允許進行差異分析。
+
+主規格採年度連鎖 Laspeyres 指數。2024 年 Q1 通膨率平均為 \result{06}{group=q1}{mean_2024_yoy_pct}{2.5840799058}\%，Q5 為 \result{06}{group=q5}{mean_2024_yoy_pct}{2.4331148649}\%，差距 \result{10}{comparison=q1-q5}{difference_pp}{0.1509650409} 個百分點；年別拔靴 95\% 區間為 \ci{\result{10}{comparison=q1-q5}{bootstrap_ci_lower_pp}{0.1221296900}}{\result{10}{comparison=q1-q5}{bootstrap_ci_upper_pp}{0.2436448930}}。2024 年 12 月差距為 \result{09}{period=2024-12}{q1_minus_q5_pp}{0.2390844161} 個百分點，Holm 校正後的拔靴 $p$ 值為 \result{09}{period=2024-12}{bootstrap_holm_p_value_family_a}{0.0167983202}。居住類是 2024 年差距的最大正向來源，交通通訊類與雜項類則抵銷部分差距。最保守可支持的結論是：公開粗分類資料足以辨識 2024 年低所得分位通膨較高的方向，且該差距對分類層級、指數公式與加權方式具有可報告的穩健性；但它不能取代官方細項權數，也不能據此宣稱 CPI 水準已被精確重建。
+\end{wpabstract}
+
+\keywords{通膨不均、家庭收支調查、消費者物價指數、年度連鎖指數、可重現性稽核}
+\jel{E31、D12、D31}
+\clearpage
+\setcounter{table}{-1}
+
+\section{研究問題與貢獻}
+
+單一總體 CPI 隱含以全體消費結構代表每一家庭，但不同所得家庭的食物、居住、醫療與交通支出比重不同；同一組分類價格變動因此會形成不同的生活成本變化。Prais（1959）早已指出總體生活成本指數的加權具有分配意涵，近期家庭層級證據亦顯示通膨經驗具有顯著異質性（Kaplan and Schulhofer-Wohl, 2017）。本文問兩個彼此相連但不可混同的問題：第一，臺灣免申請公開資料能否精確重建官方 CPI 水準；第二，在同一公開資料邊界內，最低與最高所得五等分位的通膨差距是否穩健。
+
+本文的第一項貢獻是把「公開資料有限」改寫成可查核的資料可得性稽核，而非未經驗證的敘述。第二項貢獻是保留未通過的 Gate A，不以放寬門檻換取形式上的成功，並用三輪、五假說的除錯順序區分研究實作錯誤與公開資料的剩餘限制。第三項貢獻是直接檢驗共同方法偏誤是否在 Q1--Q5 相減時穩定，而非假設它必然抵銷。第四項貢獻是以逐年 HIES 權數建立年度連鎖主規格，並把固定基期、Fisher、Törnqvist、plutocratic／democratic 與設算租金處理一併納入事前登錄的敏感度分析。
+
+預分析計畫在任何分位指數或分位差距產生之前，已於附錄修訂紀錄載明：Gate A 用於偵測本研究的實作錯誤；失敗時依序列舉、排除，再在額度用盡後報告殘差；論文主體比重由除錯結果決定，不事前指定。當時唯一已知的分群外數字是 HIES 全體平均權數重建的最大差 \result{03}{diagnostic_id=D1_PREREGISTERED_MAP}{max_absolute_difference_pp}{0.4377728259} 個百分點。
+
+\section{研究設計}
+
+\subsection{年度連鎖分位指數}
+
+令 $p_{i,t}$ 為 CPI 基本分類 $i$ 在月份 $t$ 的官方指數，$w_i^{q,y(t)}$ 為 $t$ 所屬年度、所得分位 $q$ 的 HIES 消費權數。主規格為
+\begin{equation}
+P_t^q=P_{t-1}^q\sum_i w_i^{q,y(t)}\frac{p_{i,t}}{p_{i,t-1}},
+\qquad \sum_i w_i^{q,y}=1.
+\end{equation}
+月年增率為 $\pi_t^q=100(P_t^q/P_{t-12}^q-1)$。年度連鎖讓每一曆年的環比使用該年度消費結構；固定 2018 年權數的 Laspeyres 只作權數老化敏感度。Fisher 指數取年度 Laspeyres 與以當年權數反向評價之 Paasche 的幾何平均；Törnqvist 則以相鄰年度支出占比平均加權對數價格親比。後兩者用來檢查指數公式，而不是改寫主規格（Diewert, 1976）。
+
+\subsection{Gate A、Gate B 與除錯額度}
+
+\begin{keybox}
+\textbf{Gate A 的定位。}Gate A 的目的是偵測本研究的實作錯誤，不是證明官方資料可被完美重建。未通過時，處理順序為：（一）列舉可能的實作錯誤；（二）逐一排除；（三）額度用盡後刻畫殘差。前兩步未完成前不做第三步，0.02 個百分點門檻不得事後放寬。
+\end{keybox}
+
+Gate A 用官方 CPI 權數配同層級官方分類指數重建總指數。Gate B 以 HIES 全體平均原始消費支出占比重建 CPI，量化它與官方權數概念的差距；Gate B 是診斷，不是阻擋條件。除錯額度固定三輪：第一輪測特殊分類重疊與鍵的一對一；第二輪測權數年度前後移與基期接縫；第三輪核對官方地區、購買點、項目群的彙總順序。
+
+\subsection{誤差傳遞與多重檢定}
+
+年度 HIES 權數的抽樣誤差以 2017--2024 年八期權數的跨年樣本共變異數近似。Delta 法以單純形上的數值梯度傳遞至月年增率；主報告令 Q1 與 Q5 抽樣誤差共變異數為零，同時給出完全正、負相關的標準誤界線。年別拔靴以年為重抽單位，固定種子 \result{09}{period=2024-12}{seed}{20260809}，重複 \result{09}{period=2024-12}{replications}{10000} 次；共同年衝擊版本用相同年別抽樣序列保留跨分位相依。多重檢定依 Holm（1979）分成三族：84 個月的 Q1--Q5 差距、2024 年十組分位配對，以及四種指數公式。
+
+\section{資料}
+
+\subsection{家庭收支調查的分位消費結構}
+
+階段 1 逐一稽核家庭收支調查全部統計表、主計總處統計專區、政府資料開放平臺、總體統計資料庫（sys=210）、物價統計資料庫（sys=100）、各縣市主計處及原始資料申請辦法。表~\ref{tab:00} 是完整機器可讀稽核表的論文摘要。全國年報的最細免申請且含所得五等分位分類為 \result{00}{source_id=A01}{n_categories}{19} 個支出細胞；政府開放資料集只有 \result{00}{source_id=A03}{n_categories}{10} 類且沒有五等分位。物價資料庫的 \result{00}{source_id=A05}{n_categories}{368} 個項目群是 CPI 分類，不是 HIES 分位支出。原始 HIES 可提供 \result{00}{source_id=A07}{n_categories}{52} 類並有分位欄位，但須書面申請、審核、保密切結且依資料量計費。本文因此限定在免申請公開資料，以確保第三方可在同一邊界重現。
+
+\begin{table}[H]
+\centering
+\caption{資料可得性稽核摘要（完整資料：table\_00）}\label{tab:00}
+\begin{threeparttable}
+\begin{tabular}{p{0.34\textwidth}rrrr}
+\toprule
+來源 & 最細類數 & 有五等分位 & 需申請 & 本文用途\\
+\midrule
+HIES 全國年報全部統計表 & \result{00}{source_id=A01}{n_categories}{19} & 是 & 否 & 主分析\\
+政府資料開放平臺 & \result{00}{source_id=A03}{n_categories}{10} & 否 & 否 & 交叉查核\\
+物價統計資料庫 & \result{00}{source_id=A05}{n_categories}{368} & 否 & 否 & CPI 價格與權數\\
+HIES 原始資料申請 & \result{00}{source_id=A07}{n_categories}{52} & 是 & 是 & 可得性邊界\\
+\bottomrule
+\end{tabular}
+\begin{tablenotes}\footnotesize
+\item 註：各縣市來源逐一列在 CSV；縣市公開表未提供比全國年報更細、可同時涵蓋全國五等分位的免申請結構。
+\end{tablenotes}
+\end{threeparttable}
+\end{table}
+
+\subsection{消費者物價基本分類指數}
+
+CPI 價格序列、七大類／40 中類／項目群權數及總指數均取自主計總處機器匯出與官方報告。110 年基期包含 368 個項目群；全國基本分類指數已在官方流程內彙總購買點與地區資訊。公開 XML 與 PXFile 的數值均只保留兩位小數，因此本文區分「重建公式是否正確」與「公開輸出是否含足夠精度」。分析期為 2018 年 1 月至 2024 年 12 月；Gate A 的定義一致比較從 2018 年 12 月起，避免年增率跨越 100／105 年基期的項目定義接縫。
+
+\subsection{分類對應表的建立}
+
+十九個公開 HIES 細胞依官方用途定義固定映射至七大 CPI 類；一個 HIES 細胞不得重複映射。表~\ref{tab:01} 顯示 2024 年 Q1 與 Q5 均有 19 個公開細胞，映射權數和為 \result{01}{year=2024;group=q1}{mapped_weight_sum}{1.0000000000}，排除占比為 \result{01}{year=2024;group=q1}{excluded_share}{0.0000000000}。原始金額保留至輸出，正規化只在加權時計算。
+
+\begin{table}[H]
+\centering
+\caption{2024 年分類對應與權數封閉性（完整資料：table\_01）}\label{tab:01}
+\begin{tabular}{lrrrr}
+\toprule
+分位 & 公開細胞 & 消費支出（元） & 映射權數和 & 排除占比\\
+\midrule
+Q1 & \result{01}{year=2024;group=q1}{public_consumption_cells}{19} & \result{01}{year=2024;group=q1}{raw_consumption_expenditure}{402142.0000000000} & \result{01}{year=2024;group=q1}{mapped_weight_sum}{1.0000000000} & \result{01}{year=2024;group=q1}{excluded_share}{0.0000000000}\\
+Q5 & \result{01}{year=2024;group=q5}{public_consumption_cells}{19} & \result{01}{year=2024;group=q5}{raw_consumption_expenditure}{1472253.0000000000} & \result{01}{year=2024;group=q5}{mapped_weight_sum}{1.0000000000} & \result{01}{year=2024;group=q5}{excluded_share}{0.0000000000}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{自有住宅設算租金的處理}
+
+HIES 的居住支出含自有住宅設算租金；官方 CPI 權數亦對自有住宅設算租金作特別處理，但兩者不是同一個原始支出占比。主規格保留每年、每分位公開表中的設算租金。敏感度規格從各分位居住支出扣除同一年度公開的毛設算租金後重新正規化，並完整重算指數；不以任意比例推估。
+
+\subsection{官方 CPI 權數與 HIES 消費支出占比的差異}
+
+表~\ref{tab:02} 保留原始 HIES 全體平均權數重建的月別最差觀察。2020 年 2 月重建年增率為 \result{02}{period=2020-02}{reconstructed_yoy_pct}{0.2339823225}\%，官方為 \result{02}{period=2020-02}{official_yoy_pct}{-0.2037905034}\%，差 \result{02}{period=2020-02}{difference_pp}{0.4377728259} 個百分點。這不是 Gate A；它衡量原始支出占比近似官方權數會差多少。
+
+\begin{table}[H]
+\centering
+\caption{HIES 原始權數外部比較的最差月份（完整資料：table\_02）}\label{tab:02}
+\begin{tabular}{lrrrc}
+\toprule
+月份 & HIES 重建年增率 & 官方年增率 & 差（pp） & 0.05 pp\\
+\midrule
+\result{02}{period=2020-02}{period}{2020-02} & \result{02}{period=2020-02}{reconstructed_yoy_pct}{0.2339823225} & \result{02}{period=2020-02}{official_yoy_pct}{-0.2037905034} & \result{02}{period=2020-02}{difference_pp}{0.4377728259} & \no\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+表~\ref{tab:03} 說明替換頂層官方權數可把最大差降至 \result{03}{diagnostic_id=D3_OFFICIAL_110_TOP_WEIGHTS}{max_absolute_difference_pp}{0.3289917744} 個百分點，但仍不是 Gate A 的逐年同層權數定義；每年 HIES 當期籃子版本最大差為 \result{03}{diagnostic_id=D4_ANNUAL_HIES_CURRENT_BASKET}{max_absolute_difference_pp}{0.4941277671}。單純把指數改寫成 2018=100 不改變年增率，對照檢查差為 \result{03}{diagnostic_id=D5_BASE_REEXPRESSION}{max_absolute_difference_pp}{0.0000000000}。
+
+\begin{table}[H]
+\centering
+\caption{外部一致性診斷規格（完整資料：table\_03）}\label{tab:03}
+\footnotesize
+\begin{tabular}{p{0.48\textwidth}rrr}
+\toprule
+規格 & 月數 & 最大絕對差（pp） & 平均絕對差（pp）\\
+\midrule
+2018 HIES 固定權數 & \result{03}{diagnostic_id=D1_PREREGISTERED_MAP}{months_compared}{96} & \result{03}{diagnostic_id=D1_PREREGISTERED_MAP}{max_absolute_difference_pp}{0.4377728259} & \result{03}{diagnostic_id=D1_PREREGISTERED_MAP}{mean_absolute_difference_pp}{0.1582087463}\\
+110 基期官方頂層權數 & \result{03}{diagnostic_id=D3_OFFICIAL_110_TOP_WEIGHTS}{months_compared}{96} & \result{03}{diagnostic_id=D3_OFFICIAL_110_TOP_WEIGHTS}{max_absolute_difference_pp}{0.3289917744} & \result{03}{diagnostic_id=D3_OFFICIAL_110_TOP_WEIGHTS}{mean_absolute_difference_pp}{0.0589357280}\\
+逐年 HIES 當期籃子 & \result{03}{diagnostic_id=D4_ANNUAL_HIES_CURRENT_BASKET}{months_compared}{84} & \result{03}{diagnostic_id=D4_ANNUAL_HIES_CURRENT_BASKET}{max_absolute_difference_pp}{0.4941277671} & \result{03}{diagnostic_id=D4_ANNUAL_HIES_CURRENT_BASKET}{mean_absolute_difference_pp}{0.1858844419}\\
+基期常數改寫 & \result{03}{diagnostic_id=D5_BASE_REEXPRESSION}{months_compared}{96} & \result{03}{diagnostic_id=D5_BASE_REEXPRESSION}{max_absolute_difference_pp}{0.0000000000} & \result{03}{diagnostic_id=D5_BASE_REEXPRESSION}{mean_absolute_difference_pp}{0.0000000000}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{外部一致性檢查（Gate A）}
+
+七大類定義一致的 Gate A 比較涵蓋 \externalresult{gate_a_diagnostics.csv}{diagnostic_id=A1_SEVEN_MAJOR_GROUPS_MONTHLY}{periods_compared}{85} 個月，年增率 RMSE 為 \externalresult{gate_a_hierarchical_validation.csv}{classification_level=7 major groups}{yoy_rmse_pp}{0.0191072442} 個百分點，最大絕對差為 \externalresult{gate_a_diagnostics.csv}{diagnostic_id=A1_SEVEN_MAJOR_GROUPS_MONTHLY}{max_absolute_difference_pp}{0.0453475118}，發生在 \externalresult{gate_a_diagnostics.csv}{diagnostic_id=A1_SEVEN_MAJOR_GROUPS_MONTHLY}{worst_period}{2023-10}，故未通過 0.02 門檻。絕對誤差時間趨勢 $p=\externalresult{gate_a_time_structure.csv}{diagnostic_id=ABSOLUTE_ERROR_TIME_TREND}{p_value}{0.0074190602}$，Ljung--Box $p=\externalresult{gate_a_time_structure.csv}{diagnostic_id=SIGNED_ERROR_LJUNG_BOX_12}{p_value}{4.3837026119e-23}$，平均有號誤差檢定 $p=\externalresult{gate_a_time_structure.csv}{diagnostic_id=MEAN_SIGNED_ERROR}{p_value}{0.0001776185}$。這些結構促成除錯，而不是用來放寬門檻。
+
+三輪排除結果如下。第一，七大類權數每年恰為 1000\textperthousand、40 中類只在公開捨入帶內偏離，且正權數鍵均一對一匹配，未匹配權數占比為零；無特殊分類重疊。第二，同年權數的 60 月 RMSE 為 \externalresult{gate_a_debug_hypotheses.csv}{hypothesis_id=H2_WEIGHT_YEAR_OFF_BY_ONE;classification_level=7 major groups;weight_year_shift=0}{rmse_pp}{0.0211624115}，前移與後移一年分別惡化為 \externalresult{gate_a_debug_hypotheses.csv}{hypothesis_id=H2_WEIGHT_YEAR_OFF_BY_ONE;classification_level=7 major groups;weight_year_shift=-1}{rmse_pp}{0.0408135965} 與 \externalresult{gate_a_debug_hypotheses.csv}{hypothesis_id=H2_WEIGHT_YEAR_OFF_BY_ONE;classification_level=7 major groups;weight_year_shift=1}{rmse_pp}{0.0333724357}；2023 年接縫的 HAC 水準位移檢定 $p=\externalresult{gate_a_debug_hypotheses.csv}{hypothesis_id=H4_BASE_TRANSITION_SEAM}{segmented_level_shift_p_value_hac12}{0.4639839700}$。第三，官方順序是購買點、地區、全國項目、再以項目權數彙總；本研究使用的全國基本分類指數已封裝前兩層非線性，外層項目加權與官方一致。
+
+公開兩位小數是否足以單獨解釋差異另作蒙地卡羅稽核，觀察最大差位於 \externalresult{gate_a_rounding_summary.csv}{random_seed=20260809}{observed_percentile}{31.8600000000} 百分位；量級相容不等於結構已被解釋，因時間趨勢與自相關仍存在。故五假說排除後，Gate A 依規格改列「已報告的驗證結果」。
+
+\section{由除錯結果決定的分析邊界}
+
+\subsection{差異不變性檢查}
+
+Gate A 未通過時，分位定量分析必須先滿足差異不變性：用相同 HIES 七大類分位權數，分別以 7、40、304 層級官方價格計算 Q1--Q5；細層級權數以官方類內占比分配，不用結果挑選。表~\ref{tab:04} 的最大相對 RMS 差為 \result{04}{comparison=OVERALL_MAX_PAIRWISE}{relative_rms_difference}{0.0964854802}，小於事前 0.20 門檻。這一結果只支持「差異對層級穩定」，不把 Gate A 改判通過。
+
+\begin{table}[H]
+\centering
+\caption{Q1--Q5 差距的分類層級不變性（完整資料：table\_04）}\label{tab:04}
+\begin{tabular}{p{0.48\textwidth}rrc}
+\toprule
+比較 & 配對 RMS（pp） & 相對 RMS 差 & 穩定\\
+\midrule
+7 大類 vs. 40 中類 & \result{04}{comparison=7 major groups vs 40 middle groups}{pairwise_difference_rms_pp}{0.0054694322} & \result{04}{comparison=7 major groups vs 40 middle groups}{relative_rms_difference}{0.0318802177} & \yes\\
+7 大類 vs. 304 項 & \result{04}{comparison=7 major groups vs 304 common item/aggregate groups}{pairwise_difference_rms_pp}{0.0165532367} & \result{04}{comparison=7 major groups vs 304 common item/aggregate groups}{relative_rms_difference}{0.0964854802} & \yes\\
+40 中類 vs. 304 項 & \result{04}{comparison=40 middle groups vs 304 common item/aggregate groups}{pairwise_difference_rms_pp}{0.0142958185} & \result{04}{comparison=40 middle groups vs 304 common item/aggregate groups}{relative_rms_difference}{0.0833274445} & \yes\\
+\midrule
+最大值 & & \result{04}{comparison=OVERALL_MAX_PAIRWISE}{relative_rms_difference}{0.0964854802} & \yes\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Gate B：0.44 個百分點落差分解}
+
+以 2020 年 2 月最差月份按固定橋接順序分解。表~\ref{tab:05} 顯示，HIES 13 個父細胞固定權數基準差為 \result{05}{component_id=BASELINE_HIES_13_FIXED}{diagnostic_value}{0.4377728259}。兩邊定義均含設算租金，故定義橋接貢獻為零；未對應支出占比也是零。官方籃子／分類粒度橋接解釋 \result{05}{component_id=CLASSIFICATION_GRANULARITY}{contribution_pp}{0.4192168126} 個百分點，權數更新頻率解釋 \result{05}{component_id=WEIGHT_UPDATE_FREQUENCY}{contribution_pp}{0.0142015914}，剩餘 \result{05}{component_id=RESIDUAL_GATE_A}{contribution_pp}{0.0043544219}，只占原落差 \result{05}{component_id=RESIDUAL_GATE_A}{diagnostic_value}{0.0099467616}。設算租金排除另作非加總敏感度，在最差月份改變 \result{05}{component_id=IMPUTED_RENT_EXCLUSION_CHECK}{contribution_pp}{0.0490980689} 個百分點。
+
+\begin{table}[H]
+\centering
+\caption{HIES 權數重建落差的順序橋接分解（完整資料：table\_05）}\label{tab:05}
+\scriptsize
+\begin{tabular}{p{0.48\textwidth}rr}
+\toprule
+來源 & 貢獻（pp） & 診斷值\\
+\midrule
+設算租金定義橋接 & \result{05}{component_id=IMPUTED_RENT_DEFINITION}{contribution_pp}{0.0000000000} & 不含設算租金最大差 \result{05}{component_id=IMPUTED_RENT_DEFINITION}{diagnostic_value}{0.4864052355}\\
+未對應支出 & \result{05}{component_id=UNMATCHED_EXPENDITURE}{contribution_pp}{0.0000000000} & 支出占比 \result{05}{component_id=UNMATCHED_EXPENDITURE}{diagnostic_value}{0.0000000000}\\
+分類粒度／官方籃子 & \result{05}{component_id=CLASSIFICATION_GRANULARITY}{contribution_pp}{0.4192168126} & 7 vs. 304 最大差 \result{05}{component_id=CLASSIFICATION_GRANULARITY}{diagnostic_value}{0.0987546214}\\
+權數更新頻率 & \result{05}{component_id=WEIGHT_UPDATE_FREQUENCY}{contribution_pp}{0.0142015914} & \result{05}{component_id=WEIGHT_UPDATE_FREQUENCY}{diagnostic_value}{0.0142015914}\\
+殘差 & \result{05}{component_id=RESIDUAL_GATE_A}{contribution_pp}{0.0043544219} & 原落差占比 \result{05}{component_id=RESIDUAL_GATE_A}{diagnostic_value}{0.0099467616}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{結果}
+
+\subsection{官方權數與 HIES 權數的落差及其來源}
+
+Gate B 的 \result{02}{period=2020-02}{difference_pp}{0.4377728259} 個百分點從「失敗」轉為可量化的資料結果：原始 HIES 消費支出占比不是官方 CPI 權數。主因不是未對應支出，而是把粗 HIES 支出結構轉成官方 CPI 籃子的分類與概念橋接。另一方面，Gate A 已在同層官方權數下把最大差縮到 \externalresult{gate_a_diagnostics.csv}{diagnostic_id=A1_SEVEN_MAJOR_GROUPS_MONTHLY}{max_absolute_difference_pp}{0.0453475118}；它仍高於硬門檻，揭示公開捨入與不可見底層編製資訊的限制。兩項結果應並列，而不能互相替代。
+
+\subsection{各分位通膨率與官方 CPI 的差距}
+
+所有年度、分位權數均先通過和為一的檢查。表~\ref{tab:06} 顯示，2018--2024 年平均 Q1 年增率 \result{06}{group=q1}{mean_yoy_pct}{1.7560964935}\%，Q5 為 \result{06}{group=q5}{mean_yoy_pct}{1.7014497683}\%；累積漲幅分別為 \result{06}{group=q1}{cumulative_2018m01_to_2024m12_pct}{13.4858790500}\% 與 \result{06}{group=q5}{cumulative_2018m01_to_2024m12_pct}{12.8532680960}\%。2024 年差距擴大：Q1 平均 \result{06}{group=q1}{mean_2024_yoy_pct}{2.5840799058}\%，Q5 \result{06}{group=q5}{mean_2024_yoy_pct}{2.4331148649}\%。圖~\ref{fig:quintile} 顯示完整月序列。
+
+\begin{table}[H]
+\centering
+\caption{年度連鎖分位通膨摘要（完整資料：table\_06）}\label{tab:06}
+\begin{tabular}{lrrrr}
+\toprule
+組別 & 全期平均（\%） & 2024 平均（\%） & 2024-12（\%） & 累積（\%）\\
+\midrule
+全體 HIES & \result{06}{group=general}{mean_yoy_pct}{1.7339248388} & \result{06}{group=general}{mean_2024_yoy_pct}{2.5026115798} & \result{06}{group=general}{december_2024_yoy_pct}{2.4127998990} & \result{06}{group=general}{cumulative_2018m01_to_2024m12_pct}{13.1985856244}\\
+Q1 & \result{06}{group=q1}{mean_yoy_pct}{1.7560964935} & \result{06}{group=q1}{mean_2024_yoy_pct}{2.5840799058} & \result{06}{group=q1}{december_2024_yoy_pct}{2.5473507188} & \result{06}{group=q1}{cumulative_2018m01_to_2024m12_pct}{13.4858790500}\\
+Q5 & \result{06}{group=q5}{mean_yoy_pct}{1.7014497683} & \result{06}{group=q5}{mean_2024_yoy_pct}{2.4331148649} & \result{06}{group=q5}{december_2024_yoy_pct}{2.3082663028} & \result{06}{group=q5}{cumulative_2018m01_to_2024m12_pct}{12.8532680960}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.82\textwidth]{../results/figures/figure_02_quintile_inflation.pdf}
+\caption{所得五等分位與官方 CPI 月年增率。圖由重現程式直接產生。}\label{fig:quintile}
+\end{figure}
+
+表~\ref{tab:07} 顯示差距的權數基礎。2024 年 Q1 食物權數為 \result{07}{year=2024;group=q1}{cpi01_weight}{0.2836784022}、居住為 \result{07}{year=2024;group=q1}{cpi03_weight}{0.3379353562}；Q5 相應為 \result{07}{year=2024;group=q5}{cpi01_weight}{0.2610964284} 與 \result{07}{year=2024;group=q5}{cpi03_weight}{0.2454958489}。Q5 的交通通訊與雜項權數較高，為後續抵銷項的來源。
+
+\begin{table}[H]
+\centering
+\caption{2024 年分位 CPI 七大類權數節錄（完整資料：table\_07）}\label{tab:07}
+\footnotesize
+\begin{tabular}{lrrrrrr}
+\toprule
+分位 & 食物 & 居住 & 醫藥保健 & 交通通訊 & 雜項 & 權數和\\
+\midrule
+Q1 & \result{07}{year=2024;group=q1}{cpi01_weight}{0.2836784022} & \result{07}{year=2024;group=q1}{cpi03_weight}{0.3379353562} & \result{07}{year=2024;group=q1}{cpi05_weight}{0.1698678576} & \result{07}{year=2024;group=q1}{cpi06_weight}{0.0236533364} & \result{07}{year=2024;group=q1}{cpi07_weight}{0.0709227089} & \result{07}{year=2024;group=q1}{weight_sum}{1.0000000000}\\
+Q5 & \result{07}{year=2024;group=q5}{cpi01_weight}{0.2610964284} & \result{07}{year=2024;group=q5}{cpi03_weight}{0.2454958489} & \result{07}{year=2024;group=q5}{cpi05_weight}{0.1406592481} & \result{07}{year=2024;group=q5}{cpi06_weight}{0.0884420001} & \result{07}{year=2024;group=q5}{cpi07_weight}{0.1097345361} & \result{07}{year=2024;group=q5}{weight_sum}{1.0000000000}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{權數更新與統計顯著性}
+
+固定基期與年度連鎖的差本身是權數老化的衡量。表~\ref{tab:08} 顯示 Q1 固定基期全期平均較連鎖低 \result{08}{group=q1}{mean_fixed_minus_chained_pp}{-0.0268445580} 個百分點，Q5 低 \result{08}{group=q5}{mean_fixed_minus_chained_pp}{-0.0517074944}；累積差分別為 \result{08}{group=q1}{fixed_minus_chained_cumulative_pp}{-0.1329446735} 與 \result{08}{group=q5}{fixed_minus_chained_cumulative_pp}{-0.3483305610} 個百分點。
+
+\begin{table}[H]
+\centering
+\caption{固定基期相對年度連鎖的權數老化偏差（完整資料：table\_08）}\label{tab:08}
+\begin{tabular}{lrrrr}
+\toprule
+分位 & 平均差（pp） & 最大絕對差（pp） & 2024-12 差（pp） & 累積差（pp）\\
+\midrule
+Q1 & \result{08}{group=q1}{mean_fixed_minus_chained_pp}{-0.0268445580} & \result{08}{group=q1}{max_absolute_fixed_minus_chained_pp}{0.0695296975} & \result{08}{group=q1}{december_2024_fixed_minus_chained_pp}{0.0183510742} & \result{08}{group=q1}{fixed_minus_chained_cumulative_pp}{-0.1329446735}\\
+Q5 & \result{08}{group=q5}{mean_fixed_minus_chained_pp}{-0.0517074944} & \result{08}{group=q5}{max_absolute_fixed_minus_chained_pp}{0.1439931286} & \result{08}{group=q5}{december_2024_fixed_minus_chained_pp}{-0.0575357704} & \result{08}{group=q5}{fixed_minus_chained_cumulative_pp}{-0.3483305610}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+2024 年 12 月的 Q1--Q5 差距在 delta 法與年別拔靴下均為正。表~\ref{tab:09} 的拔靴 95\% 區間為 \ci{\result{09}{period=2024-12}{bootstrap_ci_lower_pp}{0.1968630485}}{\result{09}{period=2024-12}{bootstrap_ci_upper_pp}{0.3923905025}}，族 A Holm $p=\result{09}{period=2024-12}{bootstrap_holm_p_value_family_a}{0.0167983202}$。跨分位共同年衝擊區間為 \ci{\result{09}{period=2024-12}{common_year_shock_ci_lower_pp}{0.2355393202}}{\result{09}{period=2024-12}{common_year_shock_ci_upper_pp}{0.3565311041}}。
+
+\begin{table}[H]
+\centering
+\caption{2024 年 12 月 Q1--Q5 推論（完整資料：table\_09）}\label{tab:09}
+\begin{tabular}{lrrrr}
+\toprule
+方法 & 差距（pp） & SE（pp） & 95\% 下界 & 95\% 上界\\
+\midrule
+Delta（零共變異） & \result{09}{period=2024-12}{q1_minus_q5_pp}{0.2390844161} & \result{09}{period=2024-12}{delta_se_zero_covariance_pp}{0.0624259305} & \result{09}{period=2024-12}{delta_ci_lower_pp}{0.1167318405} & \result{09}{period=2024-12}{delta_ci_upper_pp}{0.3614369916}\\
+年別拔靴 & \result{09}{period=2024-12}{q1_minus_q5_pp}{0.2390844161} & \result{09}{period=2024-12}{bootstrap_se_pp}{0.0582402476} & \result{09}{period=2024-12}{bootstrap_ci_lower_pp}{0.1968630485} & \result{09}{period=2024-12}{bootstrap_ci_upper_pp}{0.3923905025}\\
+共同年衝擊 & \result{09}{period=2024-12}{q1_minus_q5_pp}{0.2390844161} & \result{09}{period=2024-12}{common_year_shock_bootstrap_se_pp}{0.0443636802} & \result{09}{period=2024-12}{common_year_shock_ci_lower_pp}{0.2355393202} & \result{09}{period=2024-12}{common_year_shock_ci_upper_pp}{0.3565311041}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{../results/figures/figure_03_gap_confidence_interval.pdf}
+\caption{Q1--Q5 月差距與年別拔靴 95\% 區間。}\label{fig:gap}
+\end{figure}
+
+2024 年平均配對結果見表~\ref{tab:10}。Q1--Q5 差為 \result{10}{comparison=q1-q5}{difference_pp}{0.1509650409} 個百分點，年別拔靴區間不跨零，族 B Holm $p=\result{10}{comparison=q1-q5}{bootstrap_holm_p_value_family_b}{0.0019998000}$。這是全年度平均，不與單月表~\ref{tab:09} 混用。
+
+\begin{table}[H]
+\centering
+\caption{2024 年平均 Q1--Q5 配對推論（完整資料：table\_10）}\label{tab:10}
+\scriptsize
+\begin{tabular}{lrrrrr}
+\toprule
+比較 & Q1（\%） & Q5（\%） & 差（pp） & 拔靴 95\% CI & Holm $p$\\
+\midrule
+Q1--Q5 & \result{10}{comparison=q1-q5}{group_a_mean_2024_yoy_pct}{2.5840799058} & \result{10}{comparison=q1-q5}{group_b_mean_2024_yoy_pct}{2.4331148649} & \result{10}{comparison=q1-q5}{difference_pp}{0.1509650409} & [\result{10}{comparison=q1-q5}{bootstrap_ci_lower_pp}{0.1221296900}, \result{10}{comparison=q1-q5}{bootstrap_ci_upper_pp}{0.2436448930}] & \result{10}{comparison=q1-q5}{bootstrap_holm_p_value_family_b}{0.0019998000}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{類別貢獻分解}
+
+以共同年度權數差乘上類別價格親比，逐月貢獻與殘差精確封閉 Q1--Q5 指數差。2024 年最大正向貢獻是居住 \result{11}{component=CPI03}{mean_2024_contribution_pp}{0.2023023508} 個百分點，其次醫藥保健 \result{11}{component=CPI05}{mean_2024_contribution_pp}{0.0889424234} 與食物 \result{11}{component=CPI01}{mean_2024_contribution_pp}{0.0835818689}；交通通訊 \result{11}{component=CPI06}{mean_2024_contribution_pp}{-0.1038106988} 與雜項 \result{11}{component=CPI07}{mean_2024_contribution_pp}{-0.0852801664} 抵銷。加總 \result{11}{component=TOTAL_CONTRIBUTION}{mean_2024_contribution_pp}{0.1717415431}，連鎖殘差 \result{11}{component=RESIDUAL}{mean_2024_contribution_pp}{-0.0207765022}，回到直接差 \result{10}{comparison=q1-q5}{difference_pp}{0.1509650409}。
+
+\begin{table}[H]
+\centering
+\caption{Q1--Q5 類別貢獻（完整資料：table\_11）}\label{tab:11}
+\begin{tabular}{lrrr}
+\toprule
+類別 & 全期平均（pp） & 2024 平均（pp） & 2024-12（pp）\\
+\midrule
+食物 & \result{11}{component=CPI01}{full_sample_mean_contribution_pp}{0.0759198453} & \result{11}{component=CPI01}{mean_2024_contribution_pp}{0.0835818689} & \result{11}{component=CPI01}{december_2024_contribution_pp}{0.0920728566}\\
+衣著 & \result{11}{component=CPI02}{full_sample_mean_contribution_pp}{-0.0092105597} & \result{11}{component=CPI02}{mean_2024_contribution_pp}{-0.0030260610} & \result{11}{component=CPI02}{december_2024_contribution_pp}{0.0080387556}\\
+居住 & \result{11}{component=CPI03}{full_sample_mean_contribution_pp}{0.1165223686} & \result{11}{component=CPI03}{mean_2024_contribution_pp}{0.2023023508} & \result{11}{component=CPI03}{december_2024_contribution_pp}{0.2206193491}\\
+教養娛樂 & \result{11}{component=CPI04}{full_sample_mean_contribution_pp}{-0.0469263956} & \result{11}{component=CPI04}{mean_2024_contribution_pp}{-0.0109681739} & \result{11}{component=CPI04}{december_2024_contribution_pp}{0.0096185474}\\
+醫藥保健 & \result{11}{component=CPI05}{full_sample_mean_contribution_pp}{0.0181273533} & \result{11}{component=CPI05}{mean_2024_contribution_pp}{0.0889424234} & \result{11}{component=CPI05}{december_2024_contribution_pp}{0.0713969640}\\
+交通通訊 & \result{11}{component=CPI06}{full_sample_mean_contribution_pp}{-0.0582307837} & \result{11}{component=CPI06}{mean_2024_contribution_pp}{-0.1038106988} & \result{11}{component=CPI06}{december_2024_contribution_pp}{-0.0603372522}\\
+雜項 & \result{11}{component=CPI07}{full_sample_mean_contribution_pp}{-0.0344642482} & \result{11}{component=CPI07}{mean_2024_contribution_pp}{-0.0852801664} & \result{11}{component=CPI07}{december_2024_contribution_pp}{-0.0974760231}\\
+\midrule
+殘差 & \result{11}{component=RESIDUAL}{full_sample_mean_contribution_pp}{-0.0070908547} & \result{11}{component=RESIDUAL}{mean_2024_contribution_pp}{-0.0207765022} & \result{11}{component=RESIDUAL}{december_2024_contribution_pp}{-0.0048487813}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.65\textwidth]{../results/figures/figure_04_category_contributions.pdf}
+\caption{2024 年 Q1--Q5 平均通膨差距的類別貢獻。}\label{fig:decomp}
+\end{figure}
+
+\subsection{指數公式、加權方式與設算租金}
+
+四種公式在共同 73 個月樣本的分位序列見表~\ref{tab:12}。2024 年 12 月，年度連鎖 Laspeyres 的 Q1、Q5 分別為 \result{12}{formula=annual_chained_laspeyres;group=q1}{december_2024_yoy_pct}{2.5473507188}\% 與 \result{12}{formula=annual_chained_laspeyres;group=q5}{december_2024_yoy_pct}{2.3082663028}\%；Fisher 為 \result{12}{formula=fisher;group=q1}{december_2024_yoy_pct}{2.5351658342}\% 與 \result{12}{formula=fisher;group=q5}{december_2024_yoy_pct}{2.2875648900}\%。
+
+\begin{table}[H]
+\centering
+\caption{指數公式的分位水準比較（完整資料：table\_12）}\label{tab:12}
+\begin{tabular}{lrrrr}
+\toprule
+公式 & Q1 2024均值 & Q5 2024均值 & Q1 2024-12 & Q5 2024-12\\
+\midrule
+年度連鎖 Laspeyres & \result{12}{formula=annual_chained_laspeyres;group=q1}{mean_2024_yoy_pct}{2.5840799058} & \result{12}{formula=annual_chained_laspeyres;group=q5}{mean_2024_yoy_pct}{2.4331148649} & \result{12}{formula=annual_chained_laspeyres;group=q1}{december_2024_yoy_pct}{2.5473507188} & \result{12}{formula=annual_chained_laspeyres;group=q5}{december_2024_yoy_pct}{2.3082663028}\\
+固定基期 Laspeyres & \result{12}{formula=fixed_base_laspeyres;group=q1}{mean_2024_yoy_pct}{2.5667180977} & \result{12}{formula=fixed_base_laspeyres;group=q5}{mean_2024_yoy_pct}{2.3584319940} & \result{12}{formula=fixed_base_laspeyres;group=q1}{december_2024_yoy_pct}{2.5657017930} & \result{12}{formula=fixed_base_laspeyres;group=q5}{december_2024_yoy_pct}{2.2507305324}\\
+Fisher & \result{12}{formula=fisher;group=q1}{mean_2024_yoy_pct}{2.5609818550} & \result{12}{formula=fisher;group=q5}{mean_2024_yoy_pct}{2.4014110540} & \result{12}{formula=fisher;group=q1}{december_2024_yoy_pct}{2.5351658342} & \result{12}{formula=fisher;group=q5}{december_2024_yoy_pct}{2.2875648900}\\
+Törnqvist & \result{12}{formula=tornqvist;group=q1}{mean_2024_yoy_pct}{2.5608132138} & \result{12}{formula=tornqvist;group=q5}{mean_2024_yoy_pct}{2.4013176338} & \result{12}{formula=tornqvist;group=q1}{december_2024_yoy_pct}{2.5350111594} & \result{12}{formula=tornqvist;group=q5}{december_2024_yoy_pct}{2.2878034348}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+表~\ref{tab:13} 顯示四種公式的 2024 平均 Q1--Q5 差距均為正，年別拔靴區間均不跨零，族 C Holm $p$ 值均為 \result{13}{formula=annual_chained_laspeyres}{bootstrap_holm_p_value_family_c}{0.0007999200}。固定基期差距最大，但 Fisher 與 Törnqvist 都接近主規格，故「Q1 較高」不依賴單一公式。
+
+\begin{table}[H]
+\centering
+\caption{指數公式下的 2024 平均差距推論（完整資料：table\_13）}\label{tab:13}
+\begin{tabular}{lrrrr}
+\toprule
+公式 & Q1--Q5（pp） & 拔靴 SE & 95\% 下界 & 95\% 上界\\
+\midrule
+年度連鎖 Laspeyres & \result{13}{formula=annual_chained_laspeyres}{q1_minus_q5_pp}{0.1509650409} & \result{13}{formula=annual_chained_laspeyres}{bootstrap_se_pp}{0.0338388546} & \result{13}{formula=annual_chained_laspeyres}{bootstrap_ci_lower_pp}{0.1217219718} & \result{13}{formula=annual_chained_laspeyres}{bootstrap_ci_upper_pp}{0.2462071135}\\
+固定基期 Laspeyres & \result{13}{formula=fixed_base_laspeyres}{q1_minus_q5_pp}{0.2082861037} & \result{13}{formula=fixed_base_laspeyres}{bootstrap_se_pp}{0.0436102106} & \result{13}{formula=fixed_base_laspeyres}{bootstrap_ci_lower_pp}{0.1140593732} & \result{13}{formula=fixed_base_laspeyres}{bootstrap_ci_upper_pp}{0.2664116458}\\
+Fisher & \result{13}{formula=fisher}{q1_minus_q5_pp}{0.1595708010} & \result{13}{formula=fisher}{bootstrap_se_pp}{0.0280223817} & \result{13}{formula=fisher}{bootstrap_ci_lower_pp}{0.1365860089} & \result{13}{formula=fisher}{bootstrap_ci_upper_pp}{0.2428033171}\\
+Törnqvist & \result{13}{formula=tornqvist}{q1_minus_q5_pp}{0.1594955800} & \result{13}{formula=tornqvist}{bootstrap_se_pp}{0.0280398715} & \result{13}{formula=tornqvist}{bootstrap_ci_lower_pp}{0.1368647353} & \result{13}{formula=tornqvist}{bootstrap_ci_upper_pp}{0.2429589712}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{../results/figures/figure_05_formula_sensitivity.pdf}
+\caption{四種指數公式的 2024 年平均 Q1--Q5 差距與年別拔靴區間。}\label{fig:formula}
+\end{figure}
+
+總體 HIES 消費支出占比是 plutocratic 權數；五分位等權平均是 democratic 對照。表~\ref{tab:14} 顯示 democratic 減 plutocratic 的 2024 年平均為 \result{14}{specification=democratic_minus_plutocratic}{mean_2024_yoy_pct}{0.0218243029} 個百分點，2024 年 12 月為 \result{14}{specification=democratic_minus_plutocratic}{december_2024_yoy_pct}{0.0348714076}，累積為 \result{14}{specification=democratic_minus_plutocratic}{cumulative_2018m01_to_2024m12_pct}{0.0899791542}。方向符合低所得分位通膨較高，但幅度不大。
+
+\begin{table}[H]
+\centering
+\caption{Plutocratic 與 democratic 加權比較（完整資料：table\_14）}\label{tab:14}
+\begin{tabular}{lrrrr}
+\toprule
+規格 & 全期均值（\%） & 2024均值（\%） & 2024-12（\%） & 累積（\%）\\
+\midrule
+Plutocratic & \result{14}{specification=plutocratic_hies_general}{mean_yoy_pct}{1.7339248388} & \result{14}{specification=plutocratic_hies_general}{mean_2024_yoy_pct}{2.5026115798} & \result{14}{specification=plutocratic_hies_general}{december_2024_yoy_pct}{2.4127998990} & \result{14}{specification=plutocratic_hies_general}{cumulative_2018m01_to_2024m12_pct}{13.1985856244}\\
+Democratic & \result{14}{specification=democratic_equal_quintiles}{mean_yoy_pct}{1.7416900021} & \result{14}{specification=democratic_equal_quintiles}{mean_2024_yoy_pct}{2.5244358828} & \result{14}{specification=democratic_equal_quintiles}{december_2024_yoy_pct}{2.4476713065} & \result{14}{specification=democratic_equal_quintiles}{cumulative_2018m01_to_2024m12_pct}{13.2885647786}\\
+差 & \result{14}{specification=democratic_minus_plutocratic}{mean_yoy_pct}{0.0077651633} & \result{14}{specification=democratic_minus_plutocratic}{mean_2024_yoy_pct}{0.0218243029} & \result{14}{specification=democratic_minus_plutocratic}{december_2024_yoy_pct}{0.0348714076} & \result{14}{specification=democratic_minus_plutocratic}{cumulative_2018m01_to_2024m12_pct}{0.0899791542}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+最後，自有住宅設算租金不是可忽略的細節。排除後 2024 平均 Q1--Q5 差從 \result{15}{specification=include_imputed_rent}{mean_2024_gap_pp}{0.1509650409} 增至 \result{15}{specification=exclude_imputed_rent}{mean_2024_gap_pp}{0.2024205452} 個百分點，改變 \result{15}{specification=exclude_minus_include}{mean_2024_gap_pp}{0.0514555043}；2024 年 12 月改變 \result{15}{specification=exclude_minus_include}{december_2024_gap_pp}{0.0548698982}。結論方向不變，但定量幅度對居住定義有實質敏感度。
+
+\begin{table}[H]
+\centering
+\caption{自有住宅設算租金敏感度（完整資料：table\_15）}\label{tab:15}
+\footnotesize
+\begin{tabular}{lrrrr}
+\toprule
+規格 & 全期均差（pp） & 2024均差（pp） & 2024-12（pp） & 最大絕對差（pp）\\
+\midrule
+含設算租金 & \result{15}{specification=include_imputed_rent}{mean_gap_pp}{0.0546467252} & \result{15}{specification=include_imputed_rent}{mean_2024_gap_pp}{0.1509650409} & \result{15}{specification=include_imputed_rent}{december_2024_gap_pp}{0.2390844161} & \result{15}{specification=include_imputed_rent}{maximum_absolute_gap_pp}{0.4743140501}\\
+不含設算租金 & \result{15}{specification=exclude_imputed_rent}{mean_gap_pp}{0.0957457377} & \result{15}{specification=exclude_imputed_rent}{mean_2024_gap_pp}{0.2024205452} & \result{15}{specification=exclude_imputed_rent}{december_2024_gap_pp}{0.2939543143} & \result{15}{specification=exclude_imputed_rent}{maximum_absolute_gap_pp}{0.5448942829}\\
+排除減納入 & \result{15}{specification=exclude_minus_include}{mean_gap_pp}{0.0410990125} & \result{15}{specification=exclude_minus_include}{mean_2024_gap_pp}{0.0514555043} & \result{15}{specification=exclude_minus_include}{december_2024_gap_pp}{0.0548698982} & \result{15}{specification=exclude_minus_include}{maximum_absolute_gap_pp}{0.1176020953}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{討論、限制與可解釋邊界}
+
+第一，Gate A 未通過是本文結果的一部分。七大類 RMSE 雖小，最大差仍超過硬門檻；40 與 304 層級反而更差，且誤差有時間結構。五個便宜至昂貴的實作假說均排除，因此本文不再把剩餘差距歸因於某個未觀測機制，也不把公開資料精度相容誤寫成因果解釋。
+
+第二，差異不變性通過只處理分類層級的共同方法偏誤。它不能驗證 HIES 各分位支出本身沒有抽樣誤差，也不能補回原始資料中的 52 類細節。本文的年別共變異數與拔靴是公開年度表可支撐的誤差傳遞，不等同於使用微觀抽樣權數、複雜抽樣設計與 replicate weights 的完整設計式推論。
+
+第三，七大類分解提供會計式來源，不是價格衝擊的因果效果。居住類貢獻最大反映「分位權數差乘上共同分類價格變動」；它不能區分租屋、自有住宅品質、地區、購買點或替代行為。設算租金敏感度證明居住定義會改變幅度，也正是不能把粗分類結果過度延伸的理由。
+
+第四，本文限定免申請公開資料是一個可重現性設計選擇，不是宣稱更細資料不存在。原始 52 類資料可申請；未來研究若取得它，應在不觀看目標差距前重建對應表，重跑 Gate A、差異不變性、分解與全部推論，再與本文公開邊界作外部比較。
+
+\section{結論}
+
+本文把臺灣所得分位通膨研究拆成兩個可查核命題。官方權數配官方分類指數的 Gate A 在三輪除錯後仍未達 0.02 個百分點門檻，因此公開資料不能被宣稱為官方總 CPI 的精確複製。另一方面，Q1--Q5 差距在 7、40、304 層級間的相對 RMS 差小於 20\%，允許在明示水準限制下進行差異分析。
+
+年度連鎖主規格顯示 2024 年最低所得五分位的平均通膨比最高分位高 \result{10}{comparison=q1-q5}{difference_pp}{0.1509650409} 個百分點，12 月高 \result{09}{period=2024-12}{q1_minus_q5_pp}{0.2390844161}；兩者在年別拔靴與 Holm 校正下均有統計證據。居住、醫療與食物推高差距，交通通訊與雜項抵銷；固定基期會放大 2024 平均差，Fisher 與 Törnqvist 則得到接近主規格的正差。最保守且可防衛的政策解讀是：總體 CPI 會遮蔽一個幅度不大但在 2024 年可辨識的低所得通膨負擔；本文支持報告其方向、區間與敏感度，不支持把粗分類指數當作官方 CPI 的替代品，亦不支持對個別家庭福利損失作出因果或精確金額推論。
+
+\section*{可重現性與規格修訂聲明}
+\enlargethispage{2\baselineskip}
+原始資料逐檔 SHA-256、下載網址與取得日期載於 \texttt{data/source\_manifest.csv}；單一入口先清空 \texttt{results/tables/} 與 \texttt{results/figures/}，再重建所有表圖、執行 Gate A／Gate B、數字驗證與論文編譯。\texttt{PREANALYSIS.md} 只在檔尾附加修訂紀錄，既有內容未改寫。外部一致性閘門與年度連鎖規格的修訂均在任何分位結果產生之前作出；三輪除錯後的論文結構分流亦有 commit 時序可稽核。
+
+\renewcommand{\refname}{參考文獻}
+\begin{thebibliography}{9}
+\bibitem{dgbas-cpi}
+行政院主計總處（2022），《110 年基期各物價指數改編重點》。物價統計資料庫與消費者物價指數編製說明，\url{https://nstatdb.dgbas.gov.tw/dgbasAll/webMain.aspx?sys=100&funid=dgmaine}。
+
+\bibitem{dgbas-hies}
+行政院主計總處（2018--2025），《家庭收支調查報告》各年統計表，\url{https://www.stat.gov.tw/News.aspx?n=3908&sms=11504}。
+
+\bibitem{diewert1976}
+Diewert, W. E. (1976), ``Exact and Superlative Index Numbers,'' \textit{Journal of Econometrics}, 4(2), 115--145. \url{https://doi.org/10.1016/0304-4076(76)90009-9}.
+
+\bibitem{holm1979}
+Holm, S. (1979), ``A Simple Sequentially Rejective Multiple Test Procedure,'' \textit{Scandinavian Journal of Statistics}, 6(2), 65--70.
+
+\bibitem{kaplan2017}
+Kaplan, G. and S. Schulhofer-Wohl (2017), ``Inflation at the Household Level,'' \textit{Journal of Monetary Economics}, 91, 19--38. \url{https://doi.org/10.1016/j.jmoneco.2017.08.002}.
+
+\bibitem{prais1959}
+Prais, S. J. (1959), ``Whose Cost of Living?,'' \textit{Review of Economic Studies}, 26(2), 126--134. \url{https://doi.org/10.2307/2296170}.
+\end{thebibliography}
+
+\end{document}

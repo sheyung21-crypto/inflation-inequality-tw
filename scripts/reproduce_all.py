@@ -3,13 +3,23 @@
 
 from __future__ import annotations
 
+import csv
+import hashlib
+import os
+import shutil
+import subprocess
 import sys
+import urllib.request
 from itertools import combinations
 from math import sqrt
 from pathlib import Path
 from statistics import fmean
+from typing import Callable
 
 import numpy as np
+from reportlab.lib.colors import HexColor
+from reportlab.lib.pagesizes import landscape, letter
+from reportlab.pdfgen import canvas
 from scipy import stats
 
 
@@ -47,16 +57,48 @@ from inflation_tw.ingest import (
 )
 from inflation_tw.provenance import write_csv
 from scripts.verify_external import (
+    SOURCE_FILES,
     _refresh_results_manifest,
     main as verify_external_main,
     verify_source_hashes,
 )
+from scripts.verify_paper_numbers import verify_paper_numbers, verify_paper_pdf
 
 
 GROUPS = ("general", "q1", "q2", "q3", "q4", "q5")
 CPI_CODES = tuple(f"CPI{number:02d}" for number in range(1, 8))
 ANALYSIS_START = "2018M01"
 ANALYSIS_END = "2024M12"
+FONT_SOURCES = {
+    "NotoSerifCJKtc-Regular.otf": (
+        "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Serif/OTF/TraditionalChinese/NotoSerifCJKtc-Regular.otf",
+        "234301038e76e7c35c43113785024700c4e4fe7bdce1d1fbbc42fca7e6683798",
+    ),
+    "NotoSerifCJKtc-Bold.otf": (
+        "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Serif/OTF/TraditionalChinese/NotoSerifCJKtc-Bold.otf",
+        "a4441a76dbf56719600c5dcbd5b5e5a068a20944cc41c959487a657133576ee6",
+    ),
+    "NotoSansCJKtc-Regular.otf": (
+        "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/TraditionalChinese/NotoSansCJKtc-Regular.otf",
+        "dce08bd4fd91aa8aa76ed8fea4b694c2dfb8550f67871e326843212ddbeb88b4",
+    ),
+    "NotoSansCJKtc-Bold.otf": (
+        "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/TraditionalChinese/NotoSansCJKtc-Bold.otf",
+        "3ee160e5015106e3ec1a394301df54fa9bbbf8a251519984aec5c0abc50840c0",
+    ),
+    "texgyretermes-italic.otf": (
+        "https://mirrors.ctan.org/fonts/tex-gyre/opentype/texgyretermes-italic.otf",
+        "6dd103a1672e50568cd2f8a706ccd48443d44d7d073a59d2286f4e6f746575d6",
+    ),
+    "texgyretermes-bolditalic.otf": (
+        "https://mirrors.ctan.org/fonts/tex-gyre/opentype/texgyretermes-bolditalic.otf",
+        "1bf6af99cb0e26c12951317032d79b96ae009551e59ccf02a5b24f325ecfec87",
+    ),
+    "lmmono10-regular.otf": (
+        "https://mirrors.ctan.org/fonts/lm/fonts/opentype/public/lm/lmmono10-regular.otf",
+        "22deb6d3be3ffcb40b33f0e010afb256c677d97c2a2bdee1f5740cdc97751558",
+    ),
+}
 
 
 def _clear_generated_results() -> None:
@@ -78,6 +120,73 @@ def _clear_generated_results() -> None:
                 path.unlink()
             elif path.is_dir():
                 path.rmdir()
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _download_verified(url: str, destination: Path, expected_sha256: str) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(destination.name + ".download")
+    if temporary.exists():
+        temporary.unlink()
+    request = urllib.request.Request(
+        url,
+        headers={"User-Agent": "inflation-inequality-tw/1.0 reproducibility client"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=180) as response, temporary.open("wb") as handle:
+            shutil.copyfileobj(response, handle, length=1024 * 1024)
+        actual_sha256 = _sha256(temporary)
+        if actual_sha256 != expected_sha256.lower():
+            raise AssertionError(
+                f"Downloaded SHA-256 mismatch for {destination.name}: "
+                f"{actual_sha256} != {expected_sha256}"
+            )
+        temporary.replace(destination)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+
+def _acquire_missing_raw_sources() -> int:
+    """Download only absent raw files, then leave hash validation to the gate."""
+    manifest_path = ROOT / "data" / "source_manifest.csv"
+    with manifest_path.open("r", encoding="utf-8-sig", newline="") as handle:
+        manifest_rows = {row["source_id"]: row for row in csv.DictReader(handle)}
+    if set(manifest_rows) != set(SOURCE_FILES):
+        raise AssertionError("Source manifest and SOURCE_FILES mapping are not bijective")
+    raw_dir = ROOT / "data" / "raw"
+    downloaded = 0
+    for source_id, filename in SOURCE_FILES.items():
+        destination = raw_dir / filename
+        row = manifest_rows[source_id]
+        if destination.is_file():
+            continue
+        _download_verified(row["url"], destination, row["sha256"])
+        if destination.stat().st_size != int(row["bytes"]):
+            raise AssertionError(f"Downloaded byte count mismatch for {filename}")
+        downloaded += 1
+    return downloaded
+
+
+def _ensure_paper_fonts() -> int:
+    font_cache = ROOT / "paper" / ".font-cache"
+    downloaded = 0
+    for filename, (url, expected_sha256) in FONT_SOURCES.items():
+        destination = font_cache / filename
+        if destination.is_file():
+            if _sha256(destination) != expected_sha256:
+                raise AssertionError(f"Cached font SHA-256 mismatch: {filename}")
+            continue
+        _download_verified(url, destination, expected_sha256)
+        downloaded += 1
+    return downloaded
 
 
 def quintile_index_analysis(write_outputs: bool = True) -> dict[str, object]:
@@ -533,7 +642,7 @@ def inference_analysis(
             monthly_fields,
         )
         write_csv(
-            ROOT / "results" / "tables" / "table_10_pairwise_2024.csv",
+            ROOT / "results" / "tables" / "table_10_pairwise_annual.csv",
             pair_rows,
             pair_fields,
         )
@@ -1031,8 +1140,340 @@ def decomposition_and_sensitivity_analysis(
     }
 
 
+def _chart_coordinates(
+    values: list[float],
+    *,
+    left: float,
+    bottom: float,
+    width: float,
+    height: float,
+) -> tuple[float, float, Callable[[float], float]]:
+    minimum = min(values)
+    maximum = max(values)
+    padding = max((maximum - minimum) * 0.08, 0.05)
+    y_min = minimum - padding
+    y_max = maximum + padding
+
+    def y(value: float) -> float:
+        return bottom + (value - y_min) / (y_max - y_min) * height
+
+    return y_min, y_max, y
+
+
+def _draw_axes(
+    pdf: canvas.Canvas,
+    *,
+    title: str,
+    y_label: str,
+    left: float,
+    bottom: float,
+    width: float,
+    height: float,
+    y_min: float,
+    y_max: float,
+    x_labels: list[tuple[float, str]],
+    x_label: str = "Calendar month",
+) -> None:
+    pdf.setFillColor(HexColor("#172033"))
+    pdf.setFont("Helvetica-Bold", 15)
+    pdf.drawString(left, bottom + height + 36, title)
+    pdf.setFont("Helvetica", 9)
+    pdf.drawString(left, bottom + height + 20, y_label)
+    pdf.setStrokeColor(HexColor("#334155"))
+    pdf.setLineWidth(0.8)
+    pdf.line(left, bottom, left, bottom + height)
+    pdf.line(left, bottom, left + width, bottom)
+    for tick in range(6):
+        fraction = tick / 5.0
+        y_position = bottom + fraction * height
+        value = y_min + fraction * (y_max - y_min)
+        pdf.setStrokeColor(HexColor("#d7dee8"))
+        pdf.setLineWidth(0.35)
+        pdf.line(left, y_position, left + width, y_position)
+        pdf.setFillColor(HexColor("#475569"))
+        pdf.setFont("Helvetica", 8)
+        pdf.drawRightString(left - 6, y_position - 3, f"{value:.2f}")
+    for x_position, label in x_labels:
+        pdf.setFillColor(HexColor("#475569"))
+        pdf.setFont("Helvetica", 8)
+        pdf.drawCentredString(x_position, bottom - 16, label)
+    pdf.setFillColor(HexColor("#475569"))
+    pdf.setFont("Helvetica", 8)
+    pdf.drawRightString(left + width, bottom - 31, x_label)
+
+
+def write_study_figures(
+    index_result: dict[str, object],
+    inference_result: dict[str, object],
+    sensitivity_result: dict[str, object],
+) -> list[Path]:
+    """Write all manuscript figures from already validated results."""
+    figure_dir = ROOT / "results" / "figures"
+    figure_dir.mkdir(parents=True, exist_ok=True)
+    page_width, page_height = landscape(letter)
+    left, bottom, chart_width, chart_height = 60.0, 62.0, 700.0, 430.0
+    periods = [
+        f"{year}M{month:02d}"
+        for year in range(2018, 2025)
+        for month in range(1, 13)
+    ]
+
+    figure_02 = figure_dir / "figure_02_quintile_inflation.pdf"
+    pdf = canvas.Canvas(str(figure_02), pagesize=landscape(letter), invariant=1)
+    series = {
+        group: [
+            index_result["indices"][group]["annual_chained_yoy"][period]
+            for period in periods
+        ]
+        for group in ("q1", "q2", "q3", "q4", "q5")
+    }
+    official = select_cpi_top_categories(
+        read_cpi_basic(ROOT / "data" / "raw" / "cpi_basic.xml")
+    )["official"]
+    official_yoy = year_over_year(official)
+    series["official"] = [official_yoy[period] for period in periods]
+    all_values = [value for values in series.values() for value in values]
+    y_min, y_max, y = _chart_coordinates(
+        all_values,
+        left=left,
+        bottom=bottom,
+        width=chart_width,
+        height=chart_height,
+    )
+    x = lambda index: left + index / (len(periods) - 1) * chart_width
+    _draw_axes(
+        pdf,
+        title="Inflation by disposable-income quintile, 2018-2024",
+        y_label="12-month inflation rate (percent)",
+        left=left,
+        bottom=bottom,
+        width=chart_width,
+        height=chart_height,
+        y_min=y_min,
+        y_max=y_max,
+        x_labels=[(x((year - 2018) * 12), str(year)) for year in range(2018, 2025)],
+    )
+    colors = {
+        "q1": "#b91c1c",
+        "q2": "#d97706",
+        "q3": "#16a34a",
+        "q4": "#2563eb",
+        "q5": "#1e3a8a",
+        "official": "#111827",
+    }
+    for group, values in series.items():
+        pdf.setStrokeColor(HexColor(colors[group]))
+        pdf.setLineWidth(1.8 if group in ("q1", "q5", "official") else 1.0)
+        path = pdf.beginPath()
+        path.moveTo(x(0), y(values[0]))
+        for index, value in enumerate(values[1:], start=1):
+            path.lineTo(x(index), y(value))
+        pdf.drawPath(path, stroke=1, fill=0)
+    legend_x = left + 255
+    for index, group in enumerate(series):
+        position = legend_x + index * 70
+        pdf.setStrokeColor(HexColor(colors[group]))
+        pdf.setLineWidth(2)
+        pdf.line(position, bottom + chart_height + 28, position + 17, bottom + chart_height + 28)
+        pdf.setFillColor(HexColor("#334155"))
+        pdf.setFont("Helvetica", 8)
+        pdf.drawString(position + 21, bottom + chart_height + 25, group.upper())
+    pdf.showPage()
+    pdf.save()
+
+    figure_03 = figure_dir / "figure_03_gap_confidence_interval.pdf"
+    pdf = canvas.Canvas(str(figure_03), pagesize=landscape(letter), invariant=1)
+    monthly = inference_result["monthly_rows"]
+    gap = [float(row["q1_minus_q5_pp"]) for row in monthly]
+    lower = [float(row["bootstrap_ci_lower_pp"]) for row in monthly]
+    upper = [float(row["bootstrap_ci_upper_pp"]) for row in monthly]
+    y_min, y_max, y = _chart_coordinates(
+        [*lower, *upper, 0.0],
+        left=left,
+        bottom=bottom,
+        width=chart_width,
+        height=chart_height,
+    )
+    _draw_axes(
+        pdf,
+        title="Q1 minus Q5 inflation gap with year-bootstrap uncertainty",
+        y_label="Percentage points; shaded band is the 95% interval",
+        left=left,
+        bottom=bottom,
+        width=chart_width,
+        height=chart_height,
+        y_min=y_min,
+        y_max=y_max,
+        x_labels=[(x((year - 2018) * 12), str(year)) for year in range(2018, 2025, 2)],
+    )
+    band = pdf.beginPath()
+    band.moveTo(x(0), y(lower[0]))
+    for index, value in enumerate(lower[1:], start=1):
+        band.lineTo(x(index), y(value))
+    for index in range(len(upper) - 1, -1, -1):
+        band.lineTo(x(index), y(upper[index]))
+    band.close()
+    pdf.setFillColor(HexColor("#bfdbfe"))
+    pdf.setStrokeColor(HexColor("#93c5fd"))
+    pdf.drawPath(band, stroke=1, fill=1)
+    if y_min <= 0 <= y_max:
+        pdf.setStrokeColor(HexColor("#64748b"))
+        pdf.setDash(4, 3)
+        pdf.line(left, y(0.0), left + chart_width, y(0.0))
+        pdf.setDash()
+    gap_path = pdf.beginPath()
+    gap_path.moveTo(x(0), y(gap[0]))
+    for index, value in enumerate(gap[1:], start=1):
+        gap_path.lineTo(x(index), y(value))
+    pdf.setStrokeColor(HexColor("#1d4ed8"))
+    pdf.setLineWidth(2.0)
+    pdf.drawPath(gap_path, stroke=1, fill=0)
+    pdf.showPage()
+    pdf.save()
+
+    figure_04 = figure_dir / "figure_04_category_contributions.pdf"
+    pdf = canvas.Canvas(str(figure_04), pagesize=landscape(letter), invariant=1)
+    rows = [
+        row
+        for row in sensitivity_result["decomposition_summary"]
+        if row["component"] != "TOTAL_CONTRIBUTION"
+    ]
+    values = [float(row["mean_2024_contribution_pp"]) for row in rows]
+    maximum = max(abs(value) for value in values) * 1.15
+    zero_x = left + chart_width / 2.0
+    pdf.setFillColor(HexColor("#172033"))
+    pdf.setFont("Helvetica-Bold", 15)
+    pdf.drawString(left, bottom + chart_height + 36, "Mean 2024 contribution to the Q1-Q5 inflation gap")
+    pdf.setFont("Helvetica", 9)
+    pdf.drawString(left, bottom + chart_height + 20, "Percentage points; all seven categories and residual shown")
+    pdf.setStrokeColor(HexColor("#64748b"))
+    pdf.line(zero_x, bottom, zero_x, bottom + chart_height)
+    bar_height = chart_height / len(rows) * 0.58
+    for index, (row, value) in enumerate(zip(rows, values)):
+        center_y = bottom + chart_height - (index + 0.5) * chart_height / len(rows)
+        length = value / maximum * (chart_width / 2.0)
+        pdf.setFillColor(HexColor("#2563eb" if value >= 0 else "#dc2626"))
+        pdf.rect(min(zero_x, zero_x + length), center_y - bar_height / 2, abs(length), bar_height, stroke=0, fill=1)
+        pdf.setFillColor(HexColor("#334155"))
+        pdf.setFont("Helvetica", 9)
+        pdf.drawRightString(left - 7, center_y - 3, str(row["component"]))
+        label_x = zero_x + length + (6 if value >= 0 else -6)
+        if value >= 0:
+            pdf.drawString(label_x, center_y - 3, f"{value:.3f}")
+        else:
+            pdf.drawRightString(label_x, center_y - 3, f"{value:.3f}")
+    pdf.showPage()
+    pdf.save()
+
+    figure_05 = figure_dir / "figure_05_formula_sensitivity.pdf"
+    pdf = canvas.Canvas(str(figure_05), pagesize=landscape(letter), invariant=1)
+    formula_rows = sensitivity_result["formula_inference_rows"]
+    estimates = [float(row["q1_minus_q5_pp"]) for row in formula_rows]
+    lowers = [float(row["bootstrap_ci_lower_pp"]) for row in formula_rows]
+    uppers = [float(row["bootstrap_ci_upper_pp"]) for row in formula_rows]
+    y_min, y_max, y = _chart_coordinates(
+        [*lowers, *uppers, 0.0],
+        left=left,
+        bottom=bottom,
+        width=chart_width,
+        height=chart_height,
+    )
+    positions = [left + (index + 0.5) / len(formula_rows) * chart_width for index in range(len(formula_rows))]
+    _draw_axes(
+        pdf,
+        title="Formula sensitivity of the mean 2024 Q1-Q5 inflation gap",
+        y_label="Percentage points; whiskers are year-bootstrap 95% intervals",
+        left=left,
+        bottom=bottom,
+        width=chart_width,
+        height=chart_height,
+        y_min=y_min,
+        y_max=y_max,
+        x_labels=[(position, row["formula"].replace("_", " ")) for position, row in zip(positions, formula_rows)],
+        x_label="Index formula",
+    )
+    for position, estimate, lower_value, upper_value in zip(positions, estimates, lowers, uppers):
+        pdf.setStrokeColor(HexColor("#1d4ed8"))
+        pdf.setLineWidth(1.5)
+        pdf.line(position, y(lower_value), position, y(upper_value))
+        pdf.line(position - 6, y(lower_value), position + 6, y(lower_value))
+        pdf.line(position - 6, y(upper_value), position + 6, y(upper_value))
+        pdf.setFillColor(HexColor("#1d4ed8"))
+        pdf.circle(position, y(estimate), 4.5, stroke=0, fill=1)
+    pdf.showPage()
+    pdf.save()
+    _refresh_results_manifest({"study_figures_complete": True})
+    return [figure_02, figure_03, figure_04, figure_05]
+
+
+def _find_tectonic() -> Path:
+    configured = os.environ.get("TECTONIC_BIN")
+    if configured:
+        candidate = Path(configured).expanduser().resolve()
+        if candidate.is_file():
+            return candidate
+        raise FileNotFoundError(f"TECTONIC_BIN does not exist: {candidate}")
+    on_path = shutil.which("tectonic")
+    if on_path:
+        return Path(on_path).resolve()
+    bundled = sorted(
+        (Path.home() / ".codex" / "plugins" / "cache" / "openai-bundled" / "latex").glob(
+            "*/bin/tectonic.exe"
+        )
+    )
+    if bundled:
+        return bundled[-1].resolve()
+    raise FileNotFoundError("Tectonic is required to compile paper/main.tex")
+
+
+def compile_paper() -> Path:
+    """Verify manuscript numbers, compile TeX, and validate Unicode/layout."""
+    verify_paper_numbers()
+    paper_dir = ROOT / "paper"
+    _ensure_paper_fonts()
+    build_dir = paper_dir / "build"
+    build_dir.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            str(_find_tectonic()),
+            "-X",
+            "compile",
+            "main.tex",
+            "--outdir",
+            "build",
+            "--keep-logs",
+            "--keep-intermediates",
+        ],
+        cwd=paper_dir,
+        check=True,
+        env={**os.environ, "SOURCE_DATE_EPOCH": "1786204800"},
+    )
+    output = paper_dir / "inflation_inequality_tw.pdf"
+    shutil.copy2(build_dir / "main.pdf", output)
+    subprocess.run(
+        [sys.executable, str(paper_dir / "fixtounicode.py"), str(output)],
+        cwd=ROOT,
+        check=True,
+    )
+    pdf_qa = verify_paper_pdf(output, build_dir / "main.log")
+    if not output.is_file():
+        raise AssertionError(f"Paper build did not produce {output}")
+    _refresh_results_manifest(
+        {
+            "paper_number_verification_pass": True,
+            "paper_pdf_complete": True,
+            "paper_missing_glyphs": pdf_qa["missing_glyphs"],
+            "paper_overfull_boxes": pdf_qa["overfull_boxes"],
+            "paper_tex_errors": pdf_qa["tex_errors"],
+        }
+    )
+    return output
+
+
 def main() -> int:
     _clear_generated_results()
+    downloaded = _acquire_missing_raw_sources()
+    print(f"Raw sources: {downloaded} missing files downloaded and hash-checked.")
     status = verify_external_main()
     if status != 0:
         return status
@@ -1062,6 +1503,10 @@ def main() -> int:
         f"family-C tests={sensitivity['family_c_tests']}; "
         "category, weighting, formula, and imputed-rent outputs complete."
     )
+    figures = write_study_figures(analysis, inference, sensitivity)
+    print(f"Study figures: {len(figures)} manuscript figures written.")
+    paper = compile_paper()
+    print(f"Paper: compiled and verified at {paper}.")
     return 0
 
 

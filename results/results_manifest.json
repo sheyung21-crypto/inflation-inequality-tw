@@ -14,6 +14,26 @@
       "sha256": "2bc13c746adbfa525aba989284b3fd1c0c6ca5e5bba0b0d1a031cd388da8a1c3"
     },
     {
+      "bytes": 6521,
+      "path": "results/figures/figure_02_quintile_inflation.pdf",
+      "sha256": "751899be82156641d8a911be28cb76a98ffff520bd7b304efa4674ba189390bd"
+    },
+    {
+      "bytes": 4589,
+      "path": "results/figures/figure_03_gap_confidence_interval.pdf",
+      "sha256": "06f26f5504ce313b66e1e93c7391bf48cd2c0bc7741b98fd2acba4241ac2791f"
+    },
+    {
+      "bytes": 2113,
+      "path": "results/figures/figure_04_category_contributions.pdf",
+      "sha256": "c15bd70dc10f5a62fb289fc69d8fbe6de6faedf8c92fe1c2d12d0f9293e72e2a"
+    },
+    {
+      "bytes": 2519,
+      "path": "results/figures/figure_05_formula_sensitivity.pdf",
+      "sha256": "dfe79345a6d7e385b011fc7b6f0147ce83e60feec9908db8e69a72e37db6f534"
+    },
+    {
       "bytes": 20516,
       "path": "results/gate_a_debug_hypotheses.csv",
       "sha256": "63a544092dc28859a7ce83c4109e464ad7d0041b556a49619314ad4d8118fc4a"
@@ -61,7 +81,7 @@
     {
       "bytes": 16420,
       "path": "results/gate_b_baseline.csv",
-      "sha256": "b348ed197adbadd1bc0cfe849f050fa7aad782da761c688983a79f166b32dd48"
+      "sha256": "92780377def10116f6d0fa7483e16324d7472c835102ed0353e53be78550dc65"
     },
     {
       "bytes": 22242,
@@ -140,7 +160,7 @@
     },
     {
       "bytes": 2720,
-      "path": "results/tables/table_10_pairwise_2024.csv",
+      "path": "results/tables/table_10_pairwise_annual.csv",
       "sha256": "807a608c5d388c89c5bf745a3d2449f9ac6431d700cbf3db3fa2245ff0df8dd8"
     },
     {
@@ -200,6 +220,11 @@
   "inference_seed": 20260809,
   "months_after_gate_a_worst": 26,
   "official_method_source": "S6_CPI_METHOD pages 2-4",
+  "paper_missing_glyphs": 0,
+  "paper_number_verification_pass": true,
+  "paper_overfull_boxes": 0,
+  "paper_pdf_complete": true,
+  "paper_tex_errors": 0,
   "plutocratic_democratic_complete": true,
   "quantitative_quintile_claim_allowed": true,
   "quintile_analysis_complete": true,
@@ -210,6 +235,7 @@
   "quintile_weights_all_sum_to_one": true,
   "rounding_monte_carlo_interpretation": "rounding_sufficient_by_magnitude",
   "rounding_observed_percentile": 31.86,
+  "study_figures_complete": true,
   "three_round_limit_reached": true,
   "time_structure_requires_method_review": true
 }

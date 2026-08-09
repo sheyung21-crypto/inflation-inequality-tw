@@ -1,4 +1,8 @@
 numpy>=2.0,<3
+colorama>=0.4,<1
+packaging>=26,<27
+pikepdf>=10.10,<11
+Pygments>=2.19,<3
 pypdf>=6,<7
 pytest>=8,<10
 PyYAML>=6,<7
