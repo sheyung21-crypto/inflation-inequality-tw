@@ -13,6 +13,7 @@ import csv
 import json
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 from statistics import fmean
 from typing import Mapping
@@ -90,6 +91,8 @@ SOURCE_FILES = {
     "S20_CPI_WEIGHTS_2025": "cpi_weights_2025.pdf",
     "S21_CPI_ITEM_GROUPS": "cpi_item_groups.json",
     "S22_CPI_BASE_COMPARISON_105_100": "cpi_base_comparison_105_100.pdf",
+    "S23_CPI_ITEM_GROUPS_XML": "cpi_item_groups.xml",
+    "S24_CPI_ITEM_GROUPS_PX": "cpi_item_groups.px",
 }
 
 
@@ -222,6 +225,41 @@ def _current_item_to_top_weight_error(
     return max(differences)
 
 
+def _machine_format_precision(raw_dir: Path) -> dict[str, object]:
+    """Audit the two non-default machine exports for hidden precision."""
+
+    xml_bytes = (raw_dir / "cpi_item_groups.xml").read_bytes()
+    xml_values = [
+        match.strip()
+        for match in re.findall(rb"(?<=<value>)[^<]*(?=</value>)", xml_bytes)
+        if re.fullmatch(rb"-?\d+(?:\.\d+)?", match.strip())
+    ]
+
+    px_bytes = (raw_dir / "cpi_item_groups.px").read_bytes()
+    if b"DATA=" not in px_bytes:
+        raise AssertionError("PXFile export does not contain a DATA section")
+    px_values = re.findall(
+        rb"(?<![A-Za-z0-9])-?\d+(?:\.\d+)?(?![A-Za-z0-9])",
+        px_bytes.split(b"DATA=", 1)[1],
+    )
+
+    if Counter(xml_values) != Counter(px_values):
+        raise AssertionError("XML and PXFile numeric observations differ")
+
+    def decimal_places(value: bytes) -> int:
+        return len(value.rsplit(b".", 1)[1]) if b"." in value else 0
+
+    digits = [decimal_places(value) for value in xml_values]
+    if not digits:
+        raise AssertionError("Machine-format precision audit found no values")
+    return {
+        "numeric_observations": len(xml_values),
+        "max_decimal_places": max(digits),
+        "more_than_two": sum(value > 2 for value in digits),
+        "identical_multiset": True,
+    }
+
+
 def _write_gate_a_outputs(
     monthly: list[dict[str, object]], diagnostics: list[dict[str, object]]
 ) -> None:
@@ -288,6 +326,8 @@ def gate_a(write_outputs: bool = True) -> dict[str, object]:
         "S20_CPI_WEIGHTS_2025",
         "S21_CPI_ITEM_GROUPS",
         "S22_CPI_BASE_COMPARISON_105_100",
+        "S23_CPI_ITEM_GROUPS_XML",
+        "S24_CPI_ITEM_GROUPS_PX",
     }
     verify_source_hashes(gate_sources)
     raw_dir = ROOT / "data" / "raw"
@@ -477,6 +517,30 @@ def gate_a(write_outputs: bool = True) -> dict[str, object]:
                 f"SDMX/JSON publishes format precision {precision_values} decimal "
                 "places. Reaggregating parsed 2023-2025 item weights to seven groups "
                 f"differs from printed top weights by at most {weight_error:.6f} per mille."
+            ),
+        }
+    )
+
+    machine_precision = _machine_format_precision(raw_dir)
+    diagnostics.append(
+        {
+            "diagnostic_id": "A7_XML_AND_PXFILE_PRECISION",
+            "classification_level": "449-series machine exports",
+            "periods_compared": machine_precision["numeric_observations"],
+            "max_absolute_difference_pp": "",
+            "mean_absolute_difference_pp": "",
+            "worst_period": "",
+            "threshold_pp": f"{GATE_A_THRESHOLD_PP:.10f}",
+            "gate_defining": "false",
+            "gate_pass": "false",
+            "notes": (
+                "Official outmode=900 XML and outmode=989 PXFile contain "
+                f"{machine_precision['numeric_observations']} numeric observations "
+                f"each, have maximum precision {machine_precision['max_decimal_places']} "
+                f"decimal places, contain {machine_precision['more_than_two']} values "
+                "beyond two decimals, and have identical numeric-value multisets. "
+                "PXFile DECIMALS=10 is a storage "
+                "declaration; its published DATA values remain rounded to two decimals."
             ),
         }
     )
