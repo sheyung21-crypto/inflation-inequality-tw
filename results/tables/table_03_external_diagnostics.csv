@@ -1,0 +1,7 @@
+diagnostic_id,description,months_compared,max_absolute_difference_pp,mean_absolute_difference_pp,worst_period,threshold_pp,gate_pass,notes
+D1_PREREGISTERED_MAP,2018 HIES plutocratic weights; preregistered broad concordance,96,0.4377728259,0.1582087463,2020-02,0.0500000000,false,Mapped expenditure is renormalized to one; unmatched share is zero.
+D2_MIXED_CATEGORY_SPLIT,Split tobacco/alcohol and restaurant/hotel using official component weights,96,0.4144489431,0.1476696497,2020-02,0.0500000000,false,Checks mixed-category mapping as a possible cause; not used to choose results.
+D3_OFFICIAL_110_TOP_WEIGHTS,Published 110-base CPI top-category weights,96,0.3289917744,0.0589357280,2018-09,0.0500000000,false,Diagnostic only; replaces HIES weights to isolate the weighting source.
+D4_ANNUAL_HIES_CURRENT_BASKET,Each year's HIES basket applied to both months in its year-over-year change,84,0.4941277671,0.1858844419,2020-02,0.0500000000,false,Checks annual weight updating; 2025 is unavailable by preregistration.
+D5_BASE_REEXPRESSION,Multiply the reconstructed index by a constant to set 2018=100,96,0.0000000000,0.0000000000,,0.0500000000,true,"Re-expression leaves year-over-year rates unchanged, ruling out study-base scaling."
+D6_HOUSING_DEFINITION,Official definition check for owner-occupied imputed rent,0,,,,0.0500000000,true,Both HIES housing expenditure and CPI housing use imputed rent/rental equivalence; S1/S5 and S10.

@@ -1,7 +1,14 @@
 hies_code,hies_label_en,hies_label_zh,cpi_code,cpi_label_zh,included,allocation_rule,notes
-F01,Food and non-alcoholic beverages,食物及非酒精飲料,CPI01,食物類,true,direct,階段1可行性對應
-F03,Clothing and footwear,衣著及鞋類,CPI02,衣著類,true,direct,階段1可行性對應
-F04,"Housing, water, electricity, gas and other fuels",住宅水電燃氣及其他燃料,CPI03,居住類,true,direct,階段1可行性對應
-F06,Health,醫療保健,CPI05,醫藥保健類,true,direct,階段1可行性對應
-F07,Transport,交通,CPI04,交通及通訊類,true,aggregate_with_F08,階段1可行性對應；完整對應時與通訊合併
-
+F01,Food and non-alcoholic beverages,食品及非酒精飲料,CPI01,食物類,true,direct,同類直接對應
+F02,"Tobacco, alcoholic beverages and betel nuts",菸酒及檳榔,CPI07,雜項類,true,dominant_component,混合類別；主規格以香菸及檳榔占官方對應權數多數而對應雜項；診斷另按官方分項權數拆分酒與菸檳
+F03,Clothing and footwear,衣著鞋襪及服飾用品,CPI02,衣著類,true,direct,同類直接對應
+F04,"Housing, water, electricity, gas and other fuels",住宅服務水電瓦斯及其他燃料,CPI03,居住類,true,direct,兩端均含自有住宅設算租金；官方文件查證
+F05,"Furnishings, household equipment and routine household maintenance",家具設備及家務維護,CPI03,居住類,true,aggregate,CPI家庭用品及家庭管理費用位於居住類
+F06,Health,醫療保健,CPI05,醫藥保健類,true,direct,同類直接對應
+F07,Transport,交通,CPI04,交通及通訊類,true,aggregate_with_F08,2017至2023含車險的分類差異於外部診斷另行檢查
+F08,Communication / Information and communication,通訊或資通訊,CPI04,交通及通訊類,true,aggregate_with_F07,同類直接對應後與交通合併
+F09,"Recreation, culture and sport",休閒文化與運動,CPI06,教養娛樂類,true,aggregate_with_F10,同類直接對應後與教育合併
+F10,Education / Education services,教育,CPI06,教養娛樂類,true,aggregate_with_F09,同類直接對應後與休閒文化合併
+F11,Restaurants and hotels / accommodation services,餐廳及旅館或住宿,CPI01,食物類,true,dominant_component,混合類別；主規格依外食費為主要成分對應食物；診斷按官方外食與旅館權數拆分
+F12,Miscellaneous goods and services / Insurance and financial services,什項消費或保險及金融服務,CPI07,雜項類,true,direct,2024分類改版後F12為保險及金融服務；兩者均在CPI雜項類
+F13,Miscellaneous goods and services,其他,CPI07,雜項類,true,direct,僅2024分類改版後出現

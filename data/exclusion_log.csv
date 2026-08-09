@@ -1,2 +1,4 @@
 rule_id,stage,dataset,rule_name,reason,rows_before,rows_after,rows_excluded,applied_at,notes
-
+E001,ingest,HIES,parse_top_level_consumption_categories,Retain every published top-level consumption category for 2017-2024.,582,582,0,2026-08-09,Report-table parsing produced 582 group-category observations.
+E002,ingest,CPI_BASIC,retain_original_values,Published XML alternates original values and year-over-year rates.,88614,43827,44787,2026-08-09,No observation is silently dropped; rate rows are derivable from original values.
+E003,external_validation,CPI_BASIC,select_total_and_seven_top_categories_2017_2025,Common HIES-CPI classification and one-year lag for 2018 year-over-year rates.,43827,864,42963,2026-08-09,"Eight series times 108 months; analytical sample restriction, not missing-data deletion."

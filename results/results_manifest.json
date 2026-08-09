@@ -1,0 +1,22 @@
+{
+  "external_gate_pass": false,
+  "external_threshold_pp": 0.05,
+  "files": [
+    {
+      "bytes": 2738,
+      "path": "results/tables/table_01_concordance_quality.csv",
+      "sha256": "c46737ac185aefa1bb673b73ed97425bfd5560299ea403ecc1478ef41191cbbd"
+    },
+    {
+      "bytes": 6463,
+      "path": "results/tables/table_02_external_validation.csv",
+      "sha256": "c9d85cf3274b6dd5dd349b3d2796b3e027e856e6eb064392019841644f42e138"
+    },
+    {
+      "bytes": 1434,
+      "path": "results/tables/table_03_external_diagnostics.csv",
+      "sha256": "9752695fc29f2341642592ec0ba43548e03d66611c325a4c08b4c1f73a3158d6"
+    }
+  ],
+  "generated_at": "2026-08-09"
+}
