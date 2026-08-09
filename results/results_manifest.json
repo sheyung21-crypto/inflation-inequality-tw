@@ -1,5 +1,5 @@
 {
-  "diagnostic_next_step": "test_hypothesis_5_aggregation_order",
+  "diagnostic_next_step": "report_gate_a_and_run_level_invariance_check",
   "files": [
     {
       "bytes": 10430,
@@ -7,9 +7,9 @@
       "sha256": "2bc13c746adbfa525aba989284b3fd1c0c6ca5e5bba0b0d1a031cd388da8a1c3"
     },
     {
-      "bytes": 19288,
+      "bytes": 20516,
       "path": "results/gate_a_debug_hypotheses.csv",
-      "sha256": "9fd396956f61c7142ab7fa49b3c1d44248feb17f2a163dc7536fa2df4fb1ddbb"
+      "sha256": "63a544092dc28859a7ce83c4109e464ad7d0041b556a49619314ad4d8118fc4a"
     },
     {
       "bytes": 2138,
@@ -42,9 +42,9 @@
       "sha256": "b7ca074df1e56f7d7d58c2ccfe533a63d5a14cd4a44c834a368b57f05a5e6757"
     },
     {
-      "bytes": 460,
+      "bytes": 473,
       "path": "results/gate_a_rounding_summary.csv",
-      "sha256": "5be435d7ad6ef258a398f0fe0381f4ce0967b5f670ba19e58c1704850230f0d6"
+      "sha256": "cdf997dfef0eda85c090553991e364d95f798d52ab53df3ec3920ea76b2fde46"
     },
     {
       "bytes": 797,
@@ -72,7 +72,8 @@
       "sha256": "9752695fc29f2341642592ec0ba43548e03d66611c325a4c08b4c1f73a3158d6"
     }
   ],
-  "gate_a_debug_rounds_completed_current_cycle": 2,
+  "gate_a_debug_hypotheses_all_excluded": true,
+  "gate_a_debug_rounds_completed_current_cycle": 3,
   "gate_a_definition_aligned_start": "2018-12",
   "gate_a_pass": false,
   "gate_a_threshold_pp": 0.02,
@@ -82,6 +83,6 @@
   "official_method_source": "S6_CPI_METHOD pages 2-4",
   "rounding_monte_carlo_interpretation": "rounding_sufficient_by_magnitude",
   "rounding_observed_percentile": 31.86,
-  "three_round_limit_reached": false,
+  "three_round_limit_reached": true,
   "time_structure_requires_method_review": true
 }

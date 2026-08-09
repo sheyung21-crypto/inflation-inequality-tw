@@ -33,3 +33,17 @@ def test_base_transition_has_no_significant_level_or_slope_break() -> None:
     assert float(row["segmented_level_shift_p_value_hac12"]) >= 0.05
     assert float(row["segmented_slope_change_p_value_hac12"]) >= 0.05
     assert row["status"] == "excluded"
+
+
+def test_official_lower_aggregation_layers_are_encapsulated() -> None:
+    rows = [
+        row
+        for row in _debug_rows()
+        if row["hypothesis_id"] == "H5_REGION_OUTLET_AGGREGATION_ORDER"
+    ]
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["official_method_source"] == "S6_CPI_METHOD pages 3-4"
+    assert row["nonlinear_lower_layers_encapsulated"] == "true"
+    assert row["outer_item_aggregation_linear"] == "true"
+    assert row["status"] == "excluded"

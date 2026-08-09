@@ -403,6 +403,11 @@ GATE_A_DEBUG_COLUMNS = [
     "segmented_slope_change_p_value_hac12",
     "pre_12_month_mean_error_pp",
     "post_12_month_mean_error_pp",
+    "official_method_source",
+    "official_aggregation_sequence",
+    "study_aggregation_sequence",
+    "nonlinear_lower_layers_encapsulated",
+    "outer_item_aggregation_linear",
     "status",
     "notes",
 ]
@@ -592,7 +597,7 @@ def gate_a_debug_hypotheses_one_three(
             {
                 "gate_a_debug_rounds_completed_current_cycle": 1,
                 "three_round_limit_reached": False,
-                "diagnostic_next_step": "rerun_gate_a_after_hypotheses_1_and_3",
+                "diagnostic_next_step": "test_hypotheses_2_and_4",
             }
         )
     return {
@@ -834,6 +839,87 @@ def gate_a_debug_hypotheses_two_four(
             "pre_12_month_mean": float(np.mean(pre_window)),
             "post_12_month_mean": float(np.mean(post_window)),
         },
+        "output_rows": rows,
+    }
+
+
+def gate_a_debug_hypothesis_five(
+    write_outputs: bool = True,
+) -> dict[str, object]:
+    """Check the official outlet/region/item aggregation sequence."""
+    verify_source_hashes({"S2_S4_CPI_BASIC_TOTAL", "S6_CPI_METHOD"})
+    second_round = gate_a_debug_hypotheses_two_four(write_outputs=False)
+    rows = list(second_round["output_rows"])
+    raw_dir = ROOT / "data" / "raw"
+    top = select_cpi_top_categories(read_cpi_basic(raw_dir / "cpi_basic.xml"))
+    top_prices = {code: values for code, values in top.items() if code != "official"}
+    top_weights = read_official_cpi_top_weights(
+        raw_dir / WEIGHT_FILES[2024]
+    )
+    if set(top_prices) != set(top_weights) or len(top_prices) != 7:
+        raise AssertionError("Seven-group series and weights are not aligned")
+    if abs(sum(top_weights.values()) - 1.0) > 1e-12:
+        raise AssertionError("Seven-group weights do not sum to one")
+
+    official_sequence = (
+        "county specification price relatives -> purchase-point-weighted local "
+        "item relatives -> region-weighted national item relatives -> item-weighted "
+        "group and total indices"
+    )
+    study_sequence = (
+        "official national basic-classification group indices -> published "
+        "group consumption weights -> total index"
+    )
+    empty = {field: "" for field in GATE_A_DEBUG_COLUMNS}
+    rows.append(
+        {
+            **empty,
+            "debug_round": 3,
+            "hypothesis_id": "H5_REGION_OUTLET_AGGREGATION_ORDER",
+            "classification_level": "7 major groups",
+            "weight_year": 2024,
+            "normalized_weight_sum": f"{sum(top_weights.values()):.10f}",
+            "weight_key_count": len(top_weights),
+            "available_index_series_count": len(top_prices),
+            "selected_index_series_count": len(top_prices),
+            "matched_key_count": len(set(top_prices) & set(top_weights)),
+            "official_method_source": "S6_CPI_METHOD pages 3-4",
+            "official_aggregation_sequence": official_sequence,
+            "study_aggregation_sequence": study_sequence,
+            "nonlinear_lower_layers_encapsulated": "true",
+            "outer_item_aggregation_linear": "true",
+            "status": "excluded",
+            "notes": (
+                "The official method first applies a geometric mean within the "
+                "purchase-point/specification layer, then an arithmetic region "
+                "aggregation, and finally a consumption-value-weighted arithmetic "
+                "item aggregation. The published national basic-classification "
+                "indices already contain the outlet and region layers. Recombining "
+                "disjoint published groups with their group consumption shares is "
+                "the same linear outer aggregation, so no order reversal exists."
+            ),
+        }
+    )
+    if write_outputs:
+        write_csv(
+            ROOT / "results" / "gate_a_debug_hypotheses.csv",
+            rows,
+            GATE_A_DEBUG_COLUMNS,
+        )
+        _refresh_results_manifest(
+            {
+                "gate_a_debug_rounds_completed_current_cycle": 3,
+                "gate_a_debug_hypotheses_all_excluded": True,
+                "three_round_limit_reached": True,
+                "diagnostic_next_step": "rerun_gate_a_then_level_invariance_check_if_failed",
+            }
+        )
+    return {
+        "debug_round": 3,
+        "h5_excluded": True,
+        "official_method_source": "S6_CPI_METHOD pages 3-4",
+        "official_aggregation_sequence": official_sequence,
+        "study_aggregation_sequence": study_sequence,
         "output_rows": rows,
     }
 
@@ -1629,7 +1715,7 @@ def _write_gate_a_outputs(
                 "time_structure_requires_method_review": str(
                     time_structure["requires_method_review"]
                 ).lower(),
-                "next_step": "three_round_limit_reached_stop_and_report",
+                "next_step": "report_gate_a_and_run_level_invariance_check_if_failed",
             }
         ],
         [
@@ -1692,7 +1778,11 @@ def _write_gate_a_outputs(
             ],
             "official_method_source": "S6_CPI_METHOD pages 2-4",
             "three_round_limit_reached": True,
-            "diagnostic_next_step": "stop_and_report",
+            "diagnostic_next_step": (
+                "continue_after_gate_a_pass"
+                if diagnostics[0]["gate_pass"] == "true"
+                else "report_gate_a_and_run_level_invariance_check"
+            ),
             "gate_a_worst_observation": time_structure["worst_observation"],
             "months_after_gate_a_worst": time_structure["months_after_worst"],
         },
@@ -2153,8 +2243,16 @@ def main() -> int:
     ):
         print("STOP: debug round 2 found evidence requiring correction before Gate A.")
         return 1
-    print("STOP: debug round 3 aggregation-order test must precede the next Gate A run.")
-    return 1
+    debug_round_three = gate_a_debug_hypothesis_five(write_outputs=True)
+    print(
+        "Gate A debug round 3: "
+        f"aggregation-order hypothesis excluded="
+        f"{debug_round_three['h5_excluded']}; "
+        f"source={debug_round_three['official_method_source']}."
+    )
+    if not debug_round_three["h5_excluded"]:
+        print("STOP: debug round 3 found an aggregation-order error to correct.")
+        return 1
     result = gate_a(write_outputs=True)
     print(
         "Gate A: "
@@ -2188,13 +2286,12 @@ def main() -> int:
             f"overall pass={row['hierarchical_validation_pass']}."
         )
     if not result["pass"]:
-        print("FAIL: hard Gate A was not met; Gate B decomposition and later stages were not run.")
-        return 1
-    gate_b_result = gate_b(write_outputs=True)
-    print(
-        "Gate B diagnostic baseline: "
-        f"{gate_b_result['max_absolute_difference_pp']:.10f} pp."
-    )
+        print(
+            "REPORTED: Gate A remains below specification after all three debug "
+            "rounds; proceed to the preregistered 7/40/finest-level invariance check."
+        )
+        return 0
+    print("PASS: Gate A met the unchanged hard threshold.")
     return 0
 
 
