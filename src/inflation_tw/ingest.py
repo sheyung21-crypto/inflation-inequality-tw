@@ -367,6 +367,161 @@ def read_hies_panel(raw_dir: Path) -> list[dict[str, object]]:
     return rows
 
 
+def _hies_imputed_rows_from_values(
+    *,
+    year: int,
+    income_receipts: tuple[float, ...],
+    net_imputed_rent_income: tuple[float, ...],
+    current_receipts: tuple[float, ...],
+) -> list[dict[str, object]]:
+    """Recover published gross owner-occupier imputed rent (questionnaire 1042).
+
+    HIES reports net imputed-rent income in the income block and gross current
+    receipts at the end of Table 6.  Under the report's accounting identity,
+    gross imputed rent equals current receipts less income receipts plus net
+    imputed-rent income.  This is the amount included in consumption under
+    rent and residential services.
+    """
+    if not (
+        len(income_receipts)
+        == len(net_imputed_rent_income)
+        == len(current_receipts)
+        == len(HIES_COLUMNS)
+    ):
+        raise ValueError(f"HIES imputed-rent group-count mismatch for {year}")
+    rows: list[dict[str, object]] = []
+    for group, income, net_rent, current in zip(
+        HIES_COLUMNS,
+        income_receipts,
+        net_imputed_rent_income,
+        current_receipts,
+    ):
+        gross_rent = float(current) - float(income) + float(net_rent)
+        if gross_rent <= 0:
+            raise ValueError(f"Nonpositive gross imputed rent for {year} {group}")
+        rows.append(
+            {
+                "year": year,
+                "group": group,
+                "income_receipts": float(income),
+                "net_imputed_rent_income": float(net_rent),
+                "current_receipts": float(current),
+                "gross_imputed_rent": gross_rent,
+            }
+        )
+    return rows
+
+
+def _read_hies_imputed_rent_xls(path: Path, year: int) -> list[dict[str, object]]:
+    try:
+        import xlrd
+    except ImportError as exc:  # pragma: no cover - dependency guard
+        raise RuntimeError("xlrd is required to parse the official XLS files") from exc
+
+    workbook = xlrd.open_workbook(str(path))
+    income_sheet = workbook.sheet_by_index(0)
+    consumption_sheet = workbook.sheet_by_index(1)
+
+    def values(sheet: object, row_index: int) -> tuple[float, ...]:
+        return tuple(
+            _as_float(sheet.cell_value(row_index, column))
+            for column in range(1, len(HIES_COLUMNS) + 1)
+        )
+
+    return _hies_imputed_rows_from_values(
+        year=year,
+        income_receipts=values(income_sheet, 14),
+        net_imputed_rent_income=values(income_sheet, 21),
+        current_receipts=values(consumption_sheet, 35),
+    )
+
+
+def _triplet_for_label(text: str, labels: tuple[str, ...]) -> tuple[float, ...]:
+    for label in labels:
+        for line in text.splitlines():
+            if label in line:
+                match = _TRIPLE_VALUES.search(line)
+                if match is not None:
+                    return tuple(_as_float(value) for value in match.groups())
+    raise ValueError(f"Could not find HIES Table 6 labels: {labels}")
+
+
+def _read_hies_imputed_rent_pdf(path: Path, year: int) -> list[dict[str, object]]:
+    from pypdf import PdfReader
+
+    reader = PdfReader(str(path))
+    consumption_low, consumption_high = _find_hies_pdf_pages(path)
+    consumption_low_index = next(
+        (
+            index
+            for index, page in enumerate(reader.pages)
+            if (page.extract_text() or "") == consumption_low
+        ),
+        None,
+    )
+    if consumption_low_index is None or consumption_low_index < 2:
+        raise ValueError(f"Could not locate HIES Table 6 income pages in {path}")
+
+    income_low = reader.pages[consumption_low_index - 2].extract_text() or ""
+    income_high = reader.pages[consumption_low_index - 1].extract_text() or ""
+    income_receipts = (
+        *_triplet_for_label(
+            income_low,
+            ("所得收入總計(平均數)", "所得收入總計"),
+        ),
+        *_triplet_for_label(
+            income_high,
+            ("Total receipts(mean)", "Total receipts"),
+        ),
+    )
+    net_imputed = (
+        *_triplet_for_label(income_low, ("自用住宅設算租金收入",)),
+        *_triplet_for_label(income_high, ("Imputed rent income",)),
+    )
+    current_receipts = (
+        *_triplet_for_label(consumption_low, ("所得總額",)),
+        *_triplet_for_label(consumption_high, ("Current receipts",)),
+    )
+    return _hies_imputed_rows_from_values(
+        year=year,
+        income_receipts=income_receipts,
+        net_imputed_rent_income=net_imputed,
+        current_receipts=current_receipts,
+    )
+
+
+def read_hies_imputed_rent_panel(raw_dir: Path) -> list[dict[str, object]]:
+    """Read exact public gross imputed-rent amounts for 2017--2024."""
+    rows: list[dict[str, object]] = []
+    for roc_year in range(106, 111):
+        rows.extend(
+            _read_hies_imputed_rent_xls(
+                raw_dir / f"hies_{roc_year}_table_06.xls", roc_year + 1911
+            )
+        )
+    for roc_year in range(111, 114):
+        rows.extend(
+            _read_hies_imputed_rent_pdf(
+                raw_dir / f"hies_{roc_year}_report.pdf", roc_year + 1911
+            )
+        )
+
+    expenditure = {
+        (int(row["year"]), str(row["group"])): float(row["expenditure"])
+        for row in read_hies_panel(raw_dir)
+        if row["hies_code"] == "F04A"
+    }
+    if len(rows) != 8 * len(HIES_COLUMNS):
+        raise AssertionError("Unexpected HIES imputed-rent panel length")
+    for row in rows:
+        key = (int(row["year"]), str(row["group"]))
+        if float(row["gross_imputed_rent"]) > expenditure[key] + 1e-6:
+            raise AssertionError(
+                f"Gross imputed rent exceeds rent and residential services for {key}"
+            )
+    return rows
+
+
 def _clean_cpi_label(label: str) -> str:
     return label.split("(指數基期", 1)[0].strip()
 

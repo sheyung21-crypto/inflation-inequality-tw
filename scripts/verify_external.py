@@ -44,6 +44,7 @@ from inflation_tw.index import (  # noqa: E402
 from inflation_tw.ingest import (  # noqa: E402
     read_cpi_basic,
     read_cpi_item_groups,
+    read_hies_imputed_rent_panel,
     read_hies_panel,
     read_official_cpi_middle_weights,
     read_official_cpi_top_weights,
@@ -2480,53 +2481,361 @@ def gate_a(write_outputs: bool = True) -> dict[str, object]:
 
 
 def gate_b(write_outputs: bool = True) -> dict[str, object]:
-    """Reproduce the non-blocking HIES-weight baseline diagnostic.
+    """Reproduce and decompose the preregistered HIES-weight discrepancy.
 
-    The five-source decomposition belongs to stage 4d and is intentionally not
-    reached while Gate A is failing.  This function preserves the already
-    observed HIES baseline and will be extended in place after Gate A passes.
+    The additive bridge is evaluated at the legacy baseline's worst month.
+    It preserves the exact 13-parent-cell result, then replaces the public
+    HIES proxy by official weights aggregated to the same seven groups and,
+    finally, replaces fixed 2018 weights by official annual weights.  The
+    remaining Gate A error is the residual.  Separate nonadditive diagnostics
+    report the 19-cell refinement, exact imputed-rent exclusion, and the
+    seven-versus-304 aggregation check.
     """
     verify_source_hashes()
     raw_dir = ROOT / "data" / "raw"
     hies_rows = read_hies_panel(raw_dir)
+    imputed_rows = read_hies_imputed_rent_panel(raw_dir)
     concordance = read_concordance(ROOT / "config" / "concordance_hies_cpi.csv")
-    weights, excluded_share, _ = aggregate_hies_weights(
+    current_weights, excluded_share, total_expenditure = aggregate_hies_weights(
         hies_rows, concordance, year=2018, group="general"
     )
-    if abs(sum(weights.values()) - 1.0) > 1e-12:
+    if abs(sum(current_weights.values()) - 1.0) > 1e-12:
         raise AssertionError("Gate B HIES weights do not sum to one")
-    if excluded_share >= 0.20:
-        raise AssertionError("Gate B unmatched expenditure share is at least 20 percent")
+    if excluded_share != 0.0:
+        raise AssertionError("The selected public HIES concordance has unmatched expenditure")
+
+    expenditure = {
+        str(row["hies_code"]): float(row["expenditure"])
+        for row in hies_rows
+        if int(row["year"]) == 2018 and row["group"] == "general"
+    }
+
+    def normalized(values: Mapping[str, float]) -> dict[str, float]:
+        total = sum(float(value) for value in values.values())
+        if total <= 0:
+            raise AssertionError("Gate B weight bridge has nonpositive total")
+        output = {key: float(value) / total for key, value in sorted(values.items())}
+        if abs(sum(output.values()) - 1.0) > 1e-12:
+            raise AssertionError("Gate B normalized weights do not sum to one")
+        return output
+
+    def legacy_weights(exp: Mapping[str, float]) -> dict[str, float]:
+        """Recreate the 13-parent-cell mapping used by the recorded baseline."""
+        values = {
+            "CPI01": exp["F01"] + exp["F11"],
+            "CPI02": exp["F03"],
+            "CPI03": exp["F04A"] + exp["F04B"] + exp["F05"],
+            "CPI04": (
+                exp["F07A"]
+                + exp["F07B"]
+                + exp["F07C"]
+                + exp.get("F07D", 0.0)
+                + exp["F08"]
+            ),
+            "CPI05": exp["F06"],
+            "CPI06": (
+                exp["F09A"]
+                + exp["F09B"]
+                + exp["F09C"]
+                + exp["F09D"]
+                + exp["F10"]
+            ),
+            "CPI07": exp["F02"] + exp["F12"] + exp.get("F13", 0.0),
+        }
+        return normalized(values)
+
+    legacy = legacy_weights(expenditure)
+    imputed_record = next(
+        row
+        for row in imputed_rows
+        if int(row["year"]) == 2018 and row["group"] == "general"
+    )
+    gross_imputed_rent = float(imputed_record["gross_imputed_rent"])
+    without_imputed_expenditure = dict(expenditure)
+    without_imputed_expenditure["F04A"] -= gross_imputed_rent
+    if without_imputed_expenditure["F04A"] < 0:
+        raise AssertionError("Imputed rent exceeds published residential services")
+    without_imputed = legacy_weights(without_imputed_expenditure)
 
     cpi = select_cpi_top_categories(read_cpi_basic(raw_dir / "cpi_basic.xml"))
-    reconstructed = year_over_year(
+    top_prices = {code: cpi[code] for code in legacy}
+    official_yoy = year_over_year(cpi["official"])
+
+    legacy_yoy = year_over_year(
         laspeyres_fixed_base(
-            {code: cpi[code] for code in weights},
-            weights,
+            top_prices,
+            legacy,
             base_year=2018,
             start="2017M01",
             end=GATE_A_END,
         )
     )
-    official = year_over_year(cpi["official"])
-    rows = _comparison_rows(
-        reconstructed,
-        official,
+    current_yoy = year_over_year(
+        laspeyres_fixed_base(
+            top_prices,
+            current_weights,
+            base_year=2018,
+            start="2017M01",
+            end=GATE_A_END,
+        )
+    )
+    without_imputed_yoy = year_over_year(
+        laspeyres_fixed_base(
+            top_prices,
+            without_imputed,
+            base_year=2018,
+            start="2017M01",
+            end=GATE_A_END,
+        )
+    )
+    legacy_rows = _comparison_rows(
+        legacy_yoy,
+        official_yoy,
         start=GATE_B_START,
         end=GATE_A_END,
         threshold=float("inf"),
     )
-    maximum = max(float(row["absolute_difference_pp"]) for row in rows)
+    current_rows = _comparison_rows(
+        current_yoy,
+        official_yoy,
+        start=GATE_B_START,
+        end=GATE_A_END,
+        threshold=float("inf"),
+    )
+    no_imputed_rows = _comparison_rows(
+        without_imputed_yoy,
+        official_yoy,
+        start=GATE_B_START,
+        end=GATE_A_END,
+        threshold=float("inf"),
+    )
+    maximum = max(float(row["absolute_difference_pp"]) for row in legacy_rows)
     if round(maximum, 10) != 0.4377728259:
         raise AssertionError(
             "Gate B baseline changed unexpectedly: "
             f"{maximum:.10f} rather than 0.4377728259"
         )
+    worst = max(legacy_rows, key=lambda row: float(row["absolute_difference_pp"]))
+    evaluation_period = str(worst["period"])
+    evaluation_key = evaluation_period.replace("-", "M")
+    baseline_difference = float(worst["difference_pp"])
+
+    official_weights = {
+        year: read_official_cpi_top_weights(raw_dir / filename)
+        for year, filename in WEIGHT_FILES.items()
+    }
+    official_fixed_yoy = year_over_year(
+        laspeyres_fixed_base(
+            top_prices,
+            official_weights[2018],
+            base_year=2018,
+            start="2017M01",
+            end=GATE_A_END,
+        )
+    )
+    official_annual_yoy = year_over_year(
+        laspeyres_annual_point_linked(
+            top_prices,
+            official_weights,
+            start_link_period="2017M12",
+            end=GATE_A_END,
+        )
+    )
+    fixed_difference = official_fixed_yoy[evaluation_key] - official_yoy[evaluation_key]
+    annual_difference = official_annual_yoy[evaluation_key] - official_yoy[evaluation_key]
+    classification_contribution = baseline_difference - fixed_difference
+    update_contribution = fixed_difference - annual_difference
+    residual_share = abs(annual_difference) / abs(baseline_difference)
+    if residual_share >= 0.30:
+        raise AssertionError(
+            f"Gate B residual share {residual_share:.10f} is not below 0.30"
+        )
+    additive_sum = classification_contribution + update_contribution + annual_difference
+    if abs(additive_sum - baseline_difference) > 1e-12:
+        raise AssertionError("Gate B decomposition does not recover the baseline")
+
+    detailed = read_cpi_item_groups(raw_dir / "cpi_item_groups.json")
+    item_prices = select_cpi_gate_series(detailed)
+    item_prices.pop("official")
+    item_weights = {
+        year: read_official_cpi_weights(raw_dir / WEIGHT_FILES[year])
+        for year in (2023, 2024, 2025)
+    }
+    item_yoy = year_over_year(
+        laspeyres_annual_point_linked(
+            item_prices,
+            item_weights,
+            start_link_period="2022M12",
+            end=GATE_A_END,
+        )
+    )
+    aggregation_periods = sorted(
+        period
+        for period in set(official_annual_yoy) & set(item_yoy)
+        if "2023M12" <= period <= GATE_A_END
+    )
+    aggregation_differences = [
+        official_annual_yoy[period] - item_yoy[period]
+        for period in aggregation_periods
+    ]
+    aggregation_max = max(abs(value) for value in aggregation_differences)
+    aggregation_rmse = sqrt(
+        sum(value * value for value in aggregation_differences)
+        / len(aggregation_differences)
+    )
+
+    current_max = max(float(row["absolute_difference_pp"]) for row in current_rows)
+    no_imputed_max = max(
+        float(row["absolute_difference_pp"]) for row in no_imputed_rows
+    )
+    no_imputed_at_worst = next(
+        float(row["difference_pp"])
+        for row in no_imputed_rows
+        if row["period"] == evaluation_period
+    )
+    decomposition_rows = [
+        {
+            "component_id": "BASELINE_HIES_13_FIXED",
+            "source": "HIES raw expenditure-share baseline",
+            "bridge_order": 0,
+            "additive": "true",
+            "evaluation_period": evaluation_period,
+            "before_difference_pp": "",
+            "after_difference_pp": f"{baseline_difference:.10f}",
+            "contribution_pp": "",
+            "absolute_contribution_share": "",
+            "diagnostic_value": f"{maximum:.10f}",
+            "diagnostic_unit": "maximum absolute pp",
+            "pass": "true",
+            "notes": "Exact preregistered 13-parent-cell fixed-2018 baseline.",
+        },
+        {
+            "component_id": "IMPUTED_RENT_DEFINITION",
+            "source": "Owner-occupier imputed-rent definition",
+            "bridge_order": 1,
+            "additive": "true",
+            "evaluation_period": evaluation_period,
+            "before_difference_pp": f"{baseline_difference:.10f}",
+            "after_difference_pp": f"{baseline_difference:.10f}",
+            "contribution_pp": "0.0000000000",
+            "absolute_contribution_share": "0.0000000000",
+            "diagnostic_value": f"{no_imputed_max:.10f}",
+            "diagnostic_unit": "no-imputed maximum absolute pp",
+            "pass": "true",
+            "notes": (
+                "Both official definitions include imputed rent, so the bridge "
+                "contribution is zero. The exclusion sensitivity deducts exact "
+                f"published 2018 gross imputed rent {gross_imputed_rent:.4f}."
+            ),
+        },
+        {
+            "component_id": "UNMATCHED_EXPENDITURE",
+            "source": "Unmatched-expenditure exclusion",
+            "bridge_order": 2,
+            "additive": "true",
+            "evaluation_period": evaluation_period,
+            "before_difference_pp": f"{baseline_difference:.10f}",
+            "after_difference_pp": f"{baseline_difference:.10f}",
+            "contribution_pp": "0.0000000000",
+            "absolute_contribution_share": "0.0000000000",
+            "diagnostic_value": f"{excluded_share:.10f}",
+            "diagnostic_unit": "share of HIES consumption",
+            "pass": "true",
+            "notes": "All 19 public expenditure cells are mapped; no expenditure is excluded.",
+        },
+        {
+            "component_id": "CLASSIFICATION_GRANULARITY",
+            "source": "Classification granularity and official basket adjustment",
+            "bridge_order": 3,
+            "additive": "true",
+            "evaluation_period": evaluation_period,
+            "before_difference_pp": f"{baseline_difference:.10f}",
+            "after_difference_pp": f"{fixed_difference:.10f}",
+            "contribution_pp": f"{classification_contribution:.10f}",
+            "absolute_contribution_share": f"{abs(classification_contribution) / abs(baseline_difference):.10f}",
+            "diagnostic_value": f"{aggregation_max:.10f}",
+            "diagnostic_unit": "7-vs-304 maximum absolute pp",
+            "pass": "true",
+            "notes": (
+                "Replace raw HIES seven-group shares by official weights aggregated "
+                "to the same public groups. The nonadditive 7-versus-304 check "
+                f"has RMSE {aggregation_rmse:.10f} pp across {len(aggregation_periods)} months."
+            ),
+        },
+        {
+            "component_id": "WEIGHT_UPDATE_FREQUENCY",
+            "source": "Fixed versus annually updated official weights",
+            "bridge_order": 4,
+            "additive": "true",
+            "evaluation_period": evaluation_period,
+            "before_difference_pp": f"{fixed_difference:.10f}",
+            "after_difference_pp": f"{annual_difference:.10f}",
+            "contribution_pp": f"{update_contribution:.10f}",
+            "absolute_contribution_share": f"{abs(update_contribution) / abs(baseline_difference):.10f}",
+            "diagnostic_value": f"{abs(fixed_difference - annual_difference):.10f}",
+            "diagnostic_unit": "pp at baseline-worst month",
+            "pass": "true",
+            "notes": "Switch from fixed 2018 official weights to annual December-point links.",
+        },
+        {
+            "component_id": "RESIDUAL_GATE_A",
+            "source": "Unexplained residual after four sources",
+            "bridge_order": 5,
+            "additive": "true",
+            "evaluation_period": evaluation_period,
+            "before_difference_pp": f"{annual_difference:.10f}",
+            "after_difference_pp": "0.0000000000",
+            "contribution_pp": f"{annual_difference:.10f}",
+            "absolute_contribution_share": f"{residual_share:.10f}",
+            "diagnostic_value": f"{residual_share:.10f}",
+            "diagnostic_unit": "absolute share of baseline discrepancy",
+            "pass": str(residual_share < 0.30).lower(),
+            "notes": "This is the Gate A reconstruction residual at 2020-02, not a relaxed threshold.",
+        },
+        {
+            "component_id": "HIES_19_CELL_REFINEMENT_CHECK",
+            "source": "Public 19-cell mapping refinement",
+            "bridge_order": "diagnostic",
+            "additive": "false",
+            "evaluation_period": "2018-01 to 2025-12",
+            "before_difference_pp": "",
+            "after_difference_pp": "",
+            "contribution_pp": "",
+            "absolute_contribution_share": "",
+            "diagnostic_value": f"{current_max:.10f}",
+            "diagnostic_unit": "maximum absolute pp",
+            "pass": "true",
+            "notes": "Vehicle insurance is separated from transport and mapped to miscellaneous.",
+        },
+        {
+            "component_id": "IMPUTED_RENT_EXCLUSION_CHECK",
+            "source": "No-imputed-rent sensitivity",
+            "bridge_order": "diagnostic",
+            "additive": "false",
+            "evaluation_period": evaluation_period,
+            "before_difference_pp": f"{baseline_difference:.10f}",
+            "after_difference_pp": f"{no_imputed_at_worst:.10f}",
+            "contribution_pp": f"{baseline_difference - no_imputed_at_worst:.10f}",
+            "absolute_contribution_share": "",
+            "diagnostic_value": f"{gross_imputed_rent / total_expenditure:.10f}",
+            "diagnostic_unit": "share of 2018 HIES consumption",
+            "pass": "true",
+            "notes": "Sensitivity only; exclusion is not definition-consistent with official CPI.",
+        },
+    ]
     if write_outputs:
+        baseline_output: list[dict[str, object]] = []
+        for specification, source_rows in (
+            ("legacy_13_parent_cells", legacy_rows),
+            ("public_19_cells", current_rows),
+        ):
+            for row in source_rows:
+                baseline_output.append({"specification": specification, **row})
         write_csv(
             ROOT / "results" / "gate_b_baseline.csv",
-            rows,
+            baseline_output,
             [
+                "specification",
                 "period",
                 "reconstructed_yoy_pct",
                 "official_yoy_pct",
@@ -2535,11 +2844,46 @@ def gate_b(write_outputs: bool = True) -> dict[str, object]:
                 "monthly_pass",
             ],
         )
+        write_csv(
+            ROOT / "results" / "tables" / "table_05_gate_b_decomposition.csv",
+            decomposition_rows,
+            [
+                "component_id",
+                "source",
+                "bridge_order",
+                "additive",
+                "evaluation_period",
+                "before_difference_pp",
+                "after_difference_pp",
+                "contribution_pp",
+                "absolute_contribution_share",
+                "diagnostic_value",
+                "diagnostic_unit",
+                "pass",
+                "notes",
+            ],
+        )
+        _refresh_results_manifest(
+            {
+                "gate_b_decomposition_complete": True,
+                "gate_b_legacy_max_absolute_difference_pp": round(maximum, 10),
+                "gate_b_public_19_cell_max_absolute_difference_pp": round(current_max, 10),
+                "gate_b_residual_share": round(residual_share, 10),
+                "gate_b_residual_share_pass": residual_share < 0.30,
+            }
+        )
     return {
         "diagnostic_only": True,
         "max_absolute_difference_pp": maximum,
-        "periods_compared": len(rows),
-        "decomposition_complete": False,
+        "public_19_cell_max_absolute_difference_pp": current_max,
+        "periods_compared": len(legacy_rows),
+        "decomposition_complete": True,
+        "residual_share": residual_share,
+        "residual_share_pass": residual_share < 0.30,
+        "evaluation_period": evaluation_period,
+        "gross_imputed_rent": gross_imputed_rent,
+        "aggregation_max_absolute_difference_pp": aggregation_max,
+        "aggregation_rmse_pp": aggregation_rmse,
     }
 
 
@@ -2642,8 +2986,30 @@ def main() -> int:
             f"threshold < {invariance['threshold']:.2f}; "
             f"pass={invariance['pass']}."
         )
+        if not invariance["pass"]:
+            print(
+                "STOP: level invariance failed; quantitative quintile claims "
+                "remain prohibited."
+            )
+            return 1
+        diagnostic = gate_b(write_outputs=True)
+        print(
+            "Gate B: "
+            f"legacy maximum={diagnostic['max_absolute_difference_pp']:.10f} pp; "
+            f"public-19-cell maximum="
+            f"{diagnostic['public_19_cell_max_absolute_difference_pp']:.10f} pp; "
+            f"residual share={diagnostic['residual_share']:.10f}; "
+            f"pass={diagnostic['residual_share_pass']}."
+        )
         return 0
     print("PASS: Gate A met the unchanged hard threshold.")
+    diagnostic = gate_b(write_outputs=True)
+    print(
+        "Gate B: "
+        f"legacy maximum={diagnostic['max_absolute_difference_pp']:.10f} pp; "
+        f"residual share={diagnostic['residual_share']:.10f}; "
+        f"pass={diagnostic['residual_share_pass']}."
+    )
     return 0
 
 

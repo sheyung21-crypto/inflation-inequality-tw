@@ -52,6 +52,11 @@
       "sha256": "57cf1260a5bb3b6bb2958d279ad9d14c8627b61ef21315b16ca7923f4b3bd534"
     },
     {
+      "bytes": 16420,
+      "path": "results/gate_b_baseline.csv",
+      "sha256": "b348ed197adbadd1bc0cfe849f050fa7aad782da761c688983a79f166b32dd48"
+    },
+    {
       "bytes": 2879,
       "path": "results/quintile_level_invariance_monthly.csv",
       "sha256": "63fb40773b2a60aae7d8e9641398e2bcfe6694dc3a63a7d5fc43c81804770492"
@@ -85,6 +90,11 @@
       "bytes": 1116,
       "path": "results/tables/table_04_level_invariance.csv",
       "sha256": "4b0971d43c3c0f31a3fc850c7081fa563f5d6c561a422c274e7a979f2a1481fb"
+    },
+    {
+      "bytes": 2314,
+      "path": "results/tables/table_05_gate_b_decomposition.csv",
+      "sha256": "fcc48f0fa61d187942701accae3b232cfc0a8271488f3ea30fadc2853bf732ec"
     }
   ],
   "gate_a_debug_hypotheses_all_excluded": true,
@@ -95,6 +105,11 @@
   "gate_a_pass": false,
   "gate_a_threshold_pp": 0.02,
   "gate_a_worst_observation": 59,
+  "gate_b_decomposition_complete": true,
+  "gate_b_legacy_max_absolute_difference_pp": 0.4377728259,
+  "gate_b_public_19_cell_max_absolute_difference_pp": 0.4406934294,
+  "gate_b_residual_share": 0.0099467616,
+  "gate_b_residual_share_pass": true,
   "generated_at": "2026-08-09",
   "months_after_gate_a_worst": 26,
   "official_method_source": "S6_CPI_METHOD pages 2-4",
