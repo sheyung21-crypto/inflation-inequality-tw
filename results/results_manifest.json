@@ -1,15 +1,15 @@
 {
-  "diagnostic_next_step": "rerun_gate_a_after_hypotheses_1_and_3",
+  "diagnostic_next_step": "test_hypothesis_5_aggregation_order",
   "files": [
     {
-      "bytes": 10339,
+      "bytes": 10430,
       "path": "results/figures/figure_01_gate_a_absolute_yoy_error.pdf",
-      "sha256": "5349eedcbbdcf8f6a3d3d0108ed03f16f8540270ca09ed11acdc8bb3f10bdc27"
+      "sha256": "2bc13c746adbfa525aba989284b3fd1c0c6ca5e5bba0b0d1a031cd388da8a1c3"
     },
     {
-      "bytes": 16796,
+      "bytes": 19288,
       "path": "results/gate_a_debug_hypotheses.csv",
-      "sha256": "770418a0fbe326b4aef9cf0984c5050000900cfed8f073963ac53f3075e75a7e"
+      "sha256": "9fd396956f61c7142ab7fa49b3c1d44248feb17f2a163dc7536fa2df4fb1ddbb"
     },
     {
       "bytes": 2138,
@@ -72,7 +72,7 @@
       "sha256": "9752695fc29f2341642592ec0ba43548e03d66611c325a4c08b4c1f73a3158d6"
     }
   ],
-  "gate_a_debug_rounds_completed_current_cycle": 1,
+  "gate_a_debug_rounds_completed_current_cycle": 2,
   "gate_a_definition_aligned_start": "2018-12",
   "gate_a_pass": false,
   "gate_a_threshold_pp": 0.02,

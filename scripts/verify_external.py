@@ -385,6 +385,24 @@ GATE_A_DEBUG_COLUMNS = [
     "keyword_candidate_labels",
     "confirmed_special_classification_count",
     "confirmed_special_classification_labels",
+    "comparison_start",
+    "comparison_end",
+    "periods_compared",
+    "weight_year_shift",
+    "rmse_pp",
+    "rmse_ratio_to_same_year",
+    "max_absolute_difference_pp",
+    "absolute_error_trend_p_value",
+    "ljung_box_p_value",
+    "mean_error_p_value",
+    "base_transition_period",
+    "transition_jump_pp",
+    "segmented_level_shift_pp",
+    "segmented_level_shift_p_value_hac12",
+    "segmented_slope_change_pp_per_month",
+    "segmented_slope_change_p_value_hac12",
+    "pre_12_month_mean_error_pp",
+    "post_12_month_mean_error_pp",
     "status",
     "notes",
 ]
@@ -594,6 +612,229 @@ def gate_a_debug_hypotheses_one_three(
         "max_unmatched_weight_share": max(
             float(row["unmatched_weight_share"]) for row in h3_rows
         ),
+        "output_rows": rows,
+    }
+
+
+def _hac_segmented_break_test(
+    values: np.ndarray, break_index: int, *, lags: int = 12
+) -> dict[str, float]:
+    """Estimate a level/slope break with a Bartlett HAC covariance matrix."""
+    if not 1 <= break_index < len(values) - 1:
+        raise ValueError("Break index must lie inside the series")
+    centered_time = np.arange(len(values), dtype=np.float64) - break_index
+    post = (centered_time >= 0).astype(np.float64)
+    design = np.column_stack(
+        [np.ones(len(values)), centered_time, post, centered_time * post]
+    )
+    cross_product_inverse = np.linalg.inv(design.T @ design)
+    beta = cross_product_inverse @ design.T @ values
+    residuals = values - design @ beta
+    scores = design * residuals[:, None]
+    meat = scores.T @ scores
+    for lag in range(1, min(lags, len(values) - 1) + 1):
+        weight = 1.0 - lag / (lags + 1.0)
+        lag_product = scores[lag:].T @ scores[:-lag]
+        meat += weight * (lag_product + lag_product.T)
+    covariance = cross_product_inverse @ meat @ cross_product_inverse
+    standard_errors = np.sqrt(np.maximum(np.diag(covariance), 0.0))
+    degrees_of_freedom = len(values) - design.shape[1]
+
+    def p_value(index: int) -> float:
+        if standard_errors[index] == 0:
+            return 0.0 if beta[index] != 0 else 1.0
+        statistic = beta[index] / standard_errors[index]
+        return float(2.0 * stats.t.sf(abs(statistic), df=degrees_of_freedom))
+
+    return {
+        "level_shift": float(beta[2]),
+        "level_shift_p_value": p_value(2),
+        "slope_change": float(beta[3]),
+        "slope_change_p_value": p_value(3),
+        "pre_slope": float(beta[1]),
+        "post_slope": float(beta[1] + beta[3]),
+    }
+
+
+def gate_a_debug_hypotheses_two_four(
+    write_outputs: bool = True,
+) -> dict[str, object]:
+    """Test annual-weight off-by-one and the 105/110-base seam."""
+    first_round = gate_a_debug_hypotheses_one_three(write_outputs=False)
+    rows = list(first_round["output_rows"])
+    raw_dir = ROOT / "data" / "raw"
+    top = select_cpi_top_categories(read_cpi_basic(raw_dir / "cpi_basic.xml"))
+    official_yoy = year_over_year(top["official"])
+    top_prices = {code: values for code, values in top.items() if code != "official"}
+    top_weights = {
+        year: read_official_cpi_top_weights(raw_dir / filename)
+        for year, filename in WEIGHT_FILES.items()
+    }
+
+    mapping_metrics: dict[int, dict[str, float]] = {}
+    mapping_rows: dict[int, list[dict[str, object]]] = {}
+    for shift in (-1, 0, 1):
+        shifted_weights = {
+            year: top_weights[year + shift] for year in range(2019, 2025)
+        }
+        reconstructed = year_over_year(
+            laspeyres_annual_point_linked(
+                top_prices,
+                shifted_weights,
+                start_link_period="2018M12",
+                end="2024M12",
+            )
+        )
+        comparisons = _comparison_rows(
+            reconstructed,
+            official_yoy,
+            start="2020M01",
+            end="2024M12",
+            threshold=GATE_A_THRESHOLD_PP,
+        )
+        signed = [float(row["difference_pp"]) for row in comparisons]
+        structure = _time_structure_diagnostics(comparisons)
+        mapping_metrics[shift] = {
+            "rmse": sqrt(fmean(value * value for value in signed)),
+            "maximum": max(abs(value) for value in signed),
+            "trend_p": float(structure["trend_p_value"]),
+            "ljung_box_p": float(structure["ljung_box_p_value"]),
+            "mean_p": float(structure["mean_p_value"]),
+        }
+        mapping_rows[shift] = comparisons
+
+    baseline_rmse = mapping_metrics[0]["rmse"]
+    best_shift = min(mapping_metrics, key=lambda shift: mapping_metrics[shift]["rmse"])
+    candidate_shift = next(
+        (
+            shift
+            for shift in (-1, 1)
+            if shift == best_shift
+            and mapping_metrics[shift]["rmse"] < baseline_rmse
+            and mapping_metrics[shift]["trend_p"] >= 0.05
+        ),
+        None,
+    )
+    for shift in (-1, 0, 1):
+        metrics = mapping_metrics[shift]
+        empty = {field: "" for field in GATE_A_DEBUG_COLUMNS}
+        rows.append(
+            {
+                **empty,
+                "debug_round": 2,
+                "hypothesis_id": "H2_WEIGHT_YEAR_OFF_BY_ONE",
+                "classification_level": "7 major groups",
+                "comparison_start": "2020-01",
+                "comparison_end": "2024-12",
+                "periods_compared": len(mapping_rows[shift]),
+                "weight_year_shift": shift,
+                "rmse_pp": f"{metrics['rmse']:.10f}",
+                "rmse_ratio_to_same_year": f"{metrics['rmse'] / baseline_rmse:.10f}",
+                "max_absolute_difference_pp": f"{metrics['maximum']:.10f}",
+                "absolute_error_trend_p_value": _format_p_value(metrics["trend_p"]),
+                "ljung_box_p_value": _format_p_value(metrics["ljung_box_p"]),
+                "mean_error_p_value": _format_p_value(metrics["mean_p"]),
+                "status": (
+                    "candidate_correction"
+                    if candidate_shift == shift
+                    else "retained"
+                    if shift == 0 and candidate_shift is None
+                    else "excluded"
+                ),
+                "notes": (
+                    "Shift -1 means calculation year y uses the published y-1 "
+                    "weights; shift +1 means y uses y+1 weights. All mappings use "
+                    "the identical 60-month comparison window."
+                ),
+            }
+        )
+
+    monthly_path = ROOT / "results" / "gate_a_monthly.csv"
+    with monthly_path.open("r", encoding="utf-8", newline="") as handle:
+        full_monthly = list(csv.DictReader(handle))
+    transition_period = "2023-01"
+    periods = [str(row["period"]) for row in full_monthly]
+    if periods != sorted(periods) or transition_period not in periods:
+        raise AssertionError("Gate A monthly series is not ordered across the base seam")
+    break_index = periods.index(transition_period)
+    signed = np.asarray(
+        [float(row["difference_pp"]) for row in full_monthly], dtype=np.float64
+    )
+    break_test = _hac_segmented_break_test(signed, break_index, lags=12)
+    transition_jump = float(signed[break_index] - signed[break_index - 1])
+    pre_window = signed[break_index - 12 : break_index]
+    post_window = signed[break_index : break_index + 12]
+    h4_excluded = (
+        break_test["level_shift_p_value"] >= 0.05
+        and break_test["slope_change_p_value"] >= 0.05
+    )
+    empty = {field: "" for field in GATE_A_DEBUG_COLUMNS}
+    rows.append(
+        {
+            **empty,
+            "debug_round": 2,
+            "hypothesis_id": "H4_BASE_TRANSITION_SEAM",
+            "classification_level": "7 major groups",
+            "comparison_start": periods[0],
+            "comparison_end": periods[-1],
+            "periods_compared": len(full_monthly),
+            "base_transition_period": transition_period,
+            "transition_jump_pp": f"{transition_jump:.10f}",
+            "segmented_level_shift_pp": f"{break_test['level_shift']:.10f}",
+            "segmented_level_shift_p_value_hac12": _format_p_value(
+                break_test["level_shift_p_value"]
+            ),
+            "segmented_slope_change_pp_per_month": f"{break_test['slope_change']:.10f}",
+            "segmented_slope_change_p_value_hac12": _format_p_value(
+                break_test["slope_change_p_value"]
+            ),
+            "pre_12_month_mean_error_pp": f"{float(np.mean(pre_window)):.10f}",
+            "post_12_month_mean_error_pp": f"{float(np.mean(post_window)):.10f}",
+            "status": "excluded" if h4_excluded else "not_excluded",
+            "notes": (
+                "The 110-base transition is marked at 2023-01. A segmented signed-"
+                "error regression tests an immediate level shift and slope change "
+                "with Bartlett HAC standard errors at lag 12."
+            ),
+        }
+    )
+
+    if write_outputs:
+        write_csv(
+            ROOT / "results" / "gate_a_debug_hypotheses.csv",
+            rows,
+            GATE_A_DEBUG_COLUMNS,
+        )
+        full_structure = _time_structure_diagnostics(full_monthly)
+        _write_error_time_pdf(
+            ROOT / "results" / "figures" / "figure_01_gate_a_absolute_yoy_error.pdf",
+            full_structure,
+            GATE_A_THRESHOLD_PP,
+        )
+        _refresh_results_manifest(
+            {
+                "gate_a_debug_rounds_completed_current_cycle": 2,
+                "three_round_limit_reached": False,
+                "diagnostic_next_step": (
+                    "correct_and_rerun_gate_a"
+                    if candidate_shift is not None or not h4_excluded
+                    else "test_hypothesis_5_aggregation_order"
+                ),
+            }
+        )
+    return {
+        "debug_round": 2,
+        "h2_baseline_retained": candidate_shift is None,
+        "h2_best_shift": best_shift,
+        "h2_metrics": mapping_metrics,
+        "h4_excluded": h4_excluded,
+        "h4_metrics": {
+            **break_test,
+            "transition_jump": transition_jump,
+            "pre_12_month_mean": float(np.mean(pre_window)),
+            "post_12_month_mean": float(np.mean(post_window)),
+        },
+        "output_rows": rows,
     }
 
 
@@ -1199,6 +1440,18 @@ def _write_error_time_pdf(
     pdf.drawRightString(
         right, threshold_y + 4, f"Current {threshold:.2f} pp threshold"
     )
+
+    transition_period = "2023-01"
+    if transition_period in periods:
+        transition_x = x_position(periods.index(transition_period))
+        pdf.setDash(2, 2)
+        pdf.setStrokeColor(HexColor("#7C3AED"))
+        pdf.setLineWidth(1.0)
+        pdf.line(transition_x, bottom, transition_x, top)
+        pdf.setDash()
+        pdf.setFillColor(HexColor("#6D28D9"))
+        pdf.setFont("Helvetica", 7)
+        pdf.drawString(transition_x + 4, top - 10, "110-base transition: 2023-01")
 
     pdf.setStrokeColor(HexColor("#2563EB"))
     pdf.setLineWidth(1.2)
@@ -1887,6 +2140,21 @@ def main() -> int:
         f"maximum unmatched-weight share="
         f"{debug_round_one['max_unmatched_weight_share']:.10f}."
     )
+    debug_round_two = gate_a_debug_hypotheses_two_four(write_outputs=True)
+    print(
+        "Gate A debug round 2: "
+        f"same-year mapping retained={debug_round_two['h2_baseline_retained']}; "
+        f"RMSE-best shift={debug_round_two['h2_best_shift']}; "
+        f"base-transition seam excluded={debug_round_two['h4_excluded']}."
+    )
+    if (
+        not debug_round_two["h2_baseline_retained"]
+        or not debug_round_two["h4_excluded"]
+    ):
+        print("STOP: debug round 2 found evidence requiring correction before Gate A.")
+        return 1
+    print("STOP: debug round 3 aggregation-order test must precede the next Gate A run.")
+    return 1
     result = gate_a(write_outputs=True)
     print(
         "Gate A: "
