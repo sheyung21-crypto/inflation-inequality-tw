@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Reproduce the revised two-layer external-consistency assessment.
+"""Reproduce the data-availability audit and external-consistency assessment.
 
-Gate A is hard and stops execution when official published weights and
-classification indices do not reproduce the official monthly CPI year-over-
-year rate within 0.02 percentage point.  Gate B is diagnostic only and is run
-only after Gate A passes.  Both layers deliberately remain in this one file.
+The HIES availability boundary is audited before Gate A debugging.  Gate A
+keeps its 0.02 percentage-point threshold and Gate B remains diagnostic.
+Both gate functions deliberately remain in this one file.
 """
 
 from __future__ import annotations
@@ -105,7 +104,47 @@ SOURCE_FILES = {
     "S22_CPI_BASE_COMPARISON_105_100": "cpi_base_comparison_105_100.pdf",
     "S23_CPI_ITEM_GROUPS_XML": "cpi_item_groups.xml",
     "S24_CPI_ITEM_GROUPS_PX": "cpi_item_groups.px",
+    "S25_HIES_2024_TABLE06": "hies_113_table_06.xls",
+    "S26_LIENCHIANG_2017_REPORT_XLSX": "lienchiang_106_hies.xlsx",
 }
+
+DATA_AVAILABILITY_COLUMNS = [
+    "source_id",
+    "source_name",
+    "url",
+    "access_date",
+    "finest_consumption_classification",
+    "n_categories",
+    "quintile_breakdown_available",
+    "requires_application",
+    "application_barrier",
+    "notes",
+]
+
+JURISDICTIONS = [
+    "基隆市",
+    "新北市",
+    "臺北市",
+    "桃園市",
+    "新竹市",
+    "新竹縣",
+    "苗栗縣",
+    "臺中市",
+    "彰化縣",
+    "南投縣",
+    "雲林縣",
+    "嘉義市",
+    "嘉義縣",
+    "臺南市",
+    "高雄市",
+    "屏東縣",
+    "宜蘭縣",
+    "花蓮縣",
+    "臺東縣",
+    "澎湖縣",
+    "金門縣",
+    "連江縣",
+]
 
 
 def _source_manifest() -> dict[str, dict[str, str]]:
@@ -129,6 +168,111 @@ def verify_source_hashes(source_ids: set[str] | None = None) -> None:
             raise AssertionError(f"Size mismatch for {source_id}")
         if sha256_file(path).lower() != expected["sha256"].lower():
             raise AssertionError(f"SHA-256 mismatch for {source_id}")
+
+
+def availability_audit(write_outputs: bool = True) -> dict[str, object]:
+    """Validate and publish the seven-source HIES availability audit.
+
+    The audit deliberately distinguishes published estimates from the finer
+    questionnaire coding scheme.  It must run before any Gate A debugging so
+    the empirical boundary is established rather than assumed.
+    """
+
+    verify_source_hashes(
+        {"S1_S5_2024_REPORT", "S25_HIES_2024_TABLE06", "S26_LIENCHIANG_2017_REPORT_XLSX"}
+    )
+    input_path = ROOT / "config" / "data_availability_audit.csv"
+    with input_path.open("r", encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        if reader.fieldnames != DATA_AVAILABILITY_COLUMNS:
+            raise AssertionError(
+                "Data-availability audit columns differ from the preregistered schema"
+            )
+        rows = list(reader)
+
+    if len(rows) != 28:
+        raise AssertionError("Availability audit must contain six core rows and 22 jurisdictions")
+    source_ids = [row["source_id"] for row in rows]
+    if len(source_ids) != len(set(source_ids)):
+        raise AssertionError("Availability audit source IDs are not unique")
+    if not {"A01", "A02", "A03", "A04", "A05", "A07"}.issubset(source_ids):
+        raise AssertionError("Availability audit is missing a required non-jurisdiction source")
+
+    jurisdiction_rows = [row for row in rows if row["source_id"].startswith("A06-")]
+    audited_jurisdictions = [row["source_name"].split("－", 1)[-1] for row in jurisdiction_rows]
+    if audited_jurisdictions != JURISDICTIONS:
+        raise AssertionError("Availability audit does not cover all 22 jurisdictions in order")
+
+    for row in rows:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", row["access_date"]):
+            raise AssertionError(f"Invalid access date for {row['source_id']}")
+        if not row["url"].startswith("https://"):
+            raise AssertionError(f"Non-HTTPS audit URL for {row['source_id']}")
+        if int(row["n_categories"]) <= 0:
+            raise AssertionError(f"Nonpositive category count for {row['source_id']}")
+        if row["quintile_breakdown_available"] not in {"true", "false"}:
+            raise AssertionError(f"Invalid quintile flag for {row['source_id']}")
+        if row["requires_application"] not in {"true", "false"}:
+            raise AssertionError(f"Invalid application flag for {row['source_id']}")
+        if row["requires_application"] == "false" and row["application_barrier"] != "無":
+            raise AssertionError(f"Unexpected application barrier for {row['source_id']}")
+        if row["requires_application"] == "true" and row["application_barrier"] == "無":
+            raise AssertionError(f"Missing application barrier for {row['source_id']}")
+
+    by_id = {row["source_id"]: row for row in rows}
+    expected_core = {
+        "A01": (19, "true", "false"),
+        "A02": (19, "true", "false"),
+        "A03": (10, "false", "false"),
+        "A04": (10, "false", "false"),
+        "A05": (368, "false", "false"),
+        "A07": (52, "true", "true"),
+    }
+    for source_id, expected in expected_core.items():
+        observed = (
+            int(by_id[source_id]["n_categories"]),
+            by_id[source_id]["quintile_breakdown_available"],
+            by_id[source_id]["requires_application"],
+        )
+        if observed != expected:
+            raise AssertionError(
+                f"Availability audit core result changed for {source_id}: {observed}"
+            )
+    if "52" not in by_id["A01"]["notes"] or "未發布52項估計" not in by_id["A01"]["notes"]:
+        raise AssertionError("Published estimates and questionnaire codes are not distinguished")
+
+    local_quintile_expected = {
+        "新北市",
+        "臺北市",
+        "桃園市",
+        "臺中市",
+        "臺南市",
+        "高雄市",
+        "金門縣",
+        "連江縣",
+    }
+    for row in jurisdiction_rows:
+        jurisdiction = row["source_name"].split("－", 1)[-1]
+        if int(row["n_categories"]) != 19:
+            raise AssertionError(f"Unexpected local category count for {jurisdiction}")
+        expected_flag = "true" if jurisdiction in local_quintile_expected else "false"
+        if row["quintile_breakdown_available"] != expected_flag:
+            raise AssertionError(f"Unexpected local quintile flag for {jurisdiction}")
+
+    if write_outputs:
+        write_csv(
+            ROOT / "results" / "tables" / "table_00_data_availability_audit.csv",
+            rows,
+            DATA_AVAILABILITY_COLUMNS,
+        )
+        _refresh_results_manifest()
+    return {
+        "sources_audited": len(rows),
+        "jurisdictions_audited": len(jurisdiction_rows),
+        "finest_public_quintile_categories": 19,
+        "microdata_questionnaire_categories": 52,
+        "finer_public_data_found": True,
+    }
 
 
 def _comparison_rows(
@@ -782,6 +926,33 @@ def _write_error_time_pdf(
     pdf.save()
 
 
+def _refresh_results_manifest(updates: Mapping[str, object] | None = None) -> None:
+    """Refresh file hashes while preserving results metadata from prior stages."""
+
+    manifest_path = ROOT / "results" / "results_manifest.json"
+    if manifest_path.exists():
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    else:
+        payload = {}
+    if updates:
+        payload.update(updates)
+    files = sorted(
+        path
+        for path in (ROOT / "results").rglob("*")
+        if path.is_file() and path.name != "results_manifest.json"
+    )
+    payload["files"] = [
+        {
+            "path": str(path.relative_to(ROOT)).replace("\\", "/"),
+            "bytes": path.stat().st_size,
+            "sha256": sha256_file(path),
+        }
+        for path in files
+    ]
+    payload["generated_at"] = "2026-08-09"
+    write_json(manifest_path, payload)
+
+
 def _write_gate_a_outputs(
     monthly: list[dict[str, object]],
     diagnostics: list[dict[str, object]],
@@ -932,13 +1103,7 @@ def _write_gate_a_outputs(
         time_structure,
         GATE_A_THRESHOLD_PP,
     )
-    files = sorted(
-        path
-        for path in (ROOT / "results").rglob("*")
-        if path.is_file() and path.name != "results_manifest.json"
-    )
-    write_json(
-        ROOT / "results" / "results_manifest.json",
+    _refresh_results_manifest(
         {
             "gate_a_pass": diagnostics[0]["gate_pass"] == "true",
             "gate_a_threshold_pp": GATE_A_THRESHOLD_PP,
@@ -955,15 +1120,6 @@ def _write_gate_a_outputs(
             "diagnostic_next_step": "stop_and_report",
             "gate_a_worst_observation": time_structure["worst_observation"],
             "months_after_gate_a_worst": time_structure["months_after_worst"],
-            "files": [
-                {
-                    "path": str(path.relative_to(ROOT)).replace("\\", "/"),
-                    "bytes": path.stat().st_size,
-                    "sha256": sha256_file(path),
-                }
-                for path in files
-            ],
-            "generated_at": "2026-08-09",
         },
     )
 
@@ -1379,6 +1535,15 @@ def gate_b(write_outputs: bool = True) -> dict[str, object]:
 
 
 def main() -> int:
+    audit = availability_audit(write_outputs=True)
+    print(
+        "Data availability audit: "
+        f"{audit['sources_audited']} source rows including "
+        f"{audit['jurisdictions_audited']} jurisdictions; "
+        f"finest public quintile table={audit['finest_public_quintile_categories']} "
+        "mutually exclusive consumption cells; "
+        f"questionnaire/microdata scheme={audit['microdata_questionnaire_categories']} cells."
+    )
     result = gate_a(write_outputs=True)
     print(
         "Gate A: "

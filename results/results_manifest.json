@@ -47,6 +47,11 @@
       "sha256": "57cf1260a5bb3b6bb2958d279ad9d14c8627b61ef21315b16ca7923f4b3bd534"
     },
     {
+      "bytes": 10487,
+      "path": "results/tables/table_00_data_availability_audit.csv",
+      "sha256": "f42002ade01397c2f077dd270c407d4bbf9e7dc3a85d6ed7db92ec01a302117b"
+    },
+    {
       "bytes": 2738,
       "path": "results/tables/table_01_concordance_quality.csv",
       "sha256": "c46737ac185aefa1bb673b73ed97425bfd5560299ea403ecc1478ef41191cbbd"
