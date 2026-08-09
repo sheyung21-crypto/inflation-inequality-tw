@@ -1,0 +1,5 @@
+comparison,months_compared,common_start,common_end,level_a_mean_gap_pp,level_b_mean_gap_pp,reference_7_rms_gap_pp,pairwise_difference_rms_pp,relative_rms_difference,stability_threshold,pass,notes
+7 major groups vs 40 middle groups,13,2023-12,2024-12,0.1431016315,0.1432791169,0.1715619457,0.0054694322,0.0318802177,0.2000000000,true,Fine-level quintile weights equal HIES seven-group shares times official within-group shares.
+7 major groups vs 304 common item/aggregate groups,13,2023-12,2024-12,0.1431016315,0.1299176373,0.1715619457,0.0165532367,0.0964854802,0.2000000000,true,Fine-level quintile weights equal HIES seven-group shares times official within-group shares.
+40 middle groups vs 304 common item/aggregate groups,13,2023-12,2024-12,0.1432791169,0.1299176373,0.1715619457,0.0142958185,0.0833274445,0.2000000000,true,Fine-level quintile weights equal HIES seven-group shares times official within-group shares.
+OVERALL_MAX_PAIRWISE,13,2023-12,2024-12,,,0.1715619457,,0.0964854802,0.2000000000,true,Pass requires the largest of the three pairwise relative RMS differences to be strictly below 20 percent.

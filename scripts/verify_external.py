@@ -36,6 +36,7 @@ from inflation_tw.concordance import (  # noqa: E402
     read_concordance,
 )
 from inflation_tw.index import (  # noqa: E402
+    laspeyres_annual_chained,
     laspeyres_annual_point_linked,
     laspeyres_fixed_base,
     year_over_year,
@@ -921,6 +922,349 @@ def gate_a_debug_hypothesis_five(
         "official_aggregation_sequence": official_sequence,
         "study_aggregation_sequence": study_sequence,
         "output_rows": rows,
+    }
+
+
+def level_invariance_check(
+    write_outputs: bool = True,
+) -> dict[str, object]:
+    """Compare Q1-minus-Q5 inflation at 7, 40, and 304 price levels."""
+    verify_source_hashes()
+    raw_dir = ROOT / "data" / "raw"
+    hies_rows = read_hies_panel(raw_dir)
+    concordance = read_concordance(ROOT / "config" / "concordance_hies_cpi.csv")
+    detailed = read_cpi_item_groups(raw_dir / "cpi_item_groups.json")
+    top = select_cpi_top_categories(read_cpi_basic(raw_dir / "cpi_basic.xml"))
+    top_prices = {code: values for code, values in top.items() if code != "official"}
+    middle_prices = {
+        label: values for label, values in detailed.items() if re.match(r"^\d+\.", label)
+    }
+    item_prices = select_cpi_gate_series(detailed)
+    item_prices.pop("official")
+
+    middle_parent_counts = (
+        ("CPI01", 18),
+        ("CPI02", 3),
+        ("CPI03", 5),
+        ("CPI04", 3),
+        ("CPI05", 3),
+        ("CPI06", 2),
+        ("CPI07", 6),
+    )
+    middle_parents: dict[str, str] = {}
+    middle_labels = list(middle_prices)
+    cursor = 0
+    for parent, count in middle_parent_counts:
+        for label in middle_labels[cursor : cursor + count]:
+            middle_parents[label] = parent
+        cursor += count
+    if cursor != len(middle_labels) or len(middle_parents) != 40:
+        raise AssertionError("The 40-group parent map is incomplete")
+
+    item_ranges = (
+        (1, 171, "CPI01"),
+        (172, 194, "CPI02"),
+        (195, 240, "CPI03"),
+        (241, 270, "CPI04"),
+        (271, 291, "CPI05"),
+        (292, 339, "CPI06"),
+        (340, 368, "CPI07"),
+    )
+    item_parents: dict[str, str] = {}
+    for code in item_prices:
+        if code == "VEGETABLES" or code == "FRUIT":
+            item_parents[code] = "CPI01"
+        elif code == "MOTOR_FUEL":
+            item_parents[code] = "CPI04"
+        elif re.fullmatch(r"I\d{3}", code):
+            number = int(code[1:])
+            parent = next(
+                group
+                for lower, upper, group in item_ranges
+                if lower <= number <= upper
+            )
+            item_parents[code] = parent
+    if set(item_parents) != set(item_prices):
+        raise AssertionError("The 304-group parent map is incomplete")
+
+    hies_top_weights: dict[str, dict[int, dict[str, float]]] = {
+        group: {} for group in ("q1", "q5")
+    }
+    for group in hies_top_weights:
+        for year in (2023, 2024):
+            weights, excluded_share, _ = aggregate_hies_weights(
+                hies_rows, concordance, year=year, group=group
+            )
+            if excluded_share != 0.0 or abs(sum(weights.values()) - 1.0) > 1e-12:
+                raise AssertionError(f"Invalid HIES {group} weights for {year}")
+            hies_top_weights[group][year] = weights
+
+    def downpush(
+        top_weights_by_year: Mapping[int, Mapping[str, float]],
+        official_weights_by_year: Mapping[int, Mapping[str, float]],
+        parents: Mapping[str, str],
+    ) -> dict[int, dict[str, float]]:
+        output: dict[int, dict[str, float]] = {}
+        for year, top_weight in top_weights_by_year.items():
+            official_weight = official_weights_by_year[year]
+            parent_totals = {
+                parent: sum(
+                    float(value)
+                    for code, value in official_weight.items()
+                    if parents[code] == parent
+                )
+                for parent in top_weight
+            }
+            if any(total <= 0 for total in parent_totals.values()):
+                raise AssertionError(f"Empty official within-group weight for {year}")
+            refined = {
+                code: float(top_weight[parents[code]])
+                * float(value)
+                / parent_totals[parents[code]]
+                for code, value in official_weight.items()
+            }
+            if abs(sum(refined.values()) - 1.0) > 1e-12:
+                raise AssertionError(f"Down-pushed weights do not sum to one for {year}")
+            for parent, target in top_weight.items():
+                recovered = sum(
+                    refined[code] for code in refined if parents[code] == parent
+                )
+                if abs(recovered - float(target)) > 1e-12:
+                    raise AssertionError(
+                        f"Down-pushed weights do not recover {parent} for {year}"
+                    )
+            output[year] = refined
+        return output
+
+    official_middle = {
+        year: read_official_cpi_middle_weights(
+            raw_dir / WEIGHT_FILES[year], middle_prices.keys()
+        )
+        for year in (2023, 2024)
+    }
+    official_item = {
+        year: read_official_cpi_weights(raw_dir / WEIGHT_FILES[year])
+        for year in (2023, 2024)
+    }
+    level_prices = {
+        "7 major groups": top_prices,
+        "40 middle groups": middle_prices,
+        "304 common item/aggregate groups": item_prices,
+    }
+    level_parents = {
+        "7 major groups": {code: code for code in top_prices},
+        "40 middle groups": middle_parents,
+        "304 common item/aggregate groups": item_parents,
+    }
+    level_official_weights = {
+        "40 middle groups": official_middle,
+        "304 common item/aggregate groups": official_item,
+    }
+
+    weights_by_level_group: dict[
+        str, dict[str, dict[int, dict[str, float]]]
+    ] = {}
+    for level in level_prices:
+        weights_by_level_group[level] = {}
+        for group in ("q1", "q5"):
+            if level == "7 major groups":
+                weights_by_level_group[level][group] = hies_top_weights[group]
+            else:
+                weights_by_level_group[level][group] = downpush(
+                    hies_top_weights[group],
+                    level_official_weights[level],
+                    level_parents[level],
+                )
+
+    weight_audit_rows: list[dict[str, object]] = []
+    gaps: dict[str, dict[str, float]] = {}
+    monthly_rows: list[dict[str, object]] = []
+    for level, prices in level_prices.items():
+        yoy_by_group: dict[str, dict[str, float]] = {}
+        for group in ("q1", "q5"):
+            annual_weights = weights_by_level_group[level][group]
+            for year, weights in annual_weights.items():
+                parent_recovery_max = max(
+                    abs(
+                        sum(
+                            float(value)
+                            for code, value in weights.items()
+                            if level_parents[level][code] == parent
+                        )
+                        - hies_top_weights[group][year][parent]
+                    )
+                    for parent in hies_top_weights[group][year]
+                )
+                weight_audit_rows.append(
+                    {
+                        "classification_level": level,
+                        "year": year,
+                        "group": group,
+                        "component_count": len(weights),
+                        "weight_sum": f"{sum(weights.values()):.10f}",
+                        "max_parent_recovery_abs_difference": f"{parent_recovery_max:.12f}",
+                    }
+                )
+            index = laspeyres_annual_chained(
+                prices,
+                annual_weights,
+                start="2022M12",
+                end="2024M12",
+                initial_value=100.0,
+            )
+            yoy_by_group[group] = year_over_year(index)
+        common_periods = sorted(set(yoy_by_group["q1"]) & set(yoy_by_group["q5"]))
+        if common_periods != ["2023M12"] + [f"2024M{month:02d}" for month in range(1, 13)]:
+            raise AssertionError(f"Unexpected invariance window for {level}")
+        gaps[level] = {}
+        for period in common_periods:
+            gap = yoy_by_group["q1"][period] - yoy_by_group["q5"][period]
+            gaps[level][period] = gap
+            monthly_rows.append(
+                {
+                    "period": period.replace("M", "-"),
+                    "classification_level": level,
+                    "component_count": len(next(iter(weights_by_level_group[level]["q1"].values()))),
+                    "q1_yoy_pct": f"{yoy_by_group['q1'][period]:.10f}",
+                    "q5_yoy_pct": f"{yoy_by_group['q5'][period]:.10f}",
+                    "q1_minus_q5_pp": f"{gap:.10f}",
+                }
+            )
+
+    level_order = list(level_prices)
+    periods = sorted(next(iter(gaps.values())))
+    reference = np.asarray([gaps[level_order[0]][period] for period in periods])
+    reference_rms = float(sqrt(float(np.mean(reference**2))))
+    if reference_rms == 0.0:
+        raise AssertionError("Seven-group reference gap has zero RMS")
+    comparisons = (
+        (level_order[0], level_order[1]),
+        (level_order[0], level_order[2]),
+        (level_order[1], level_order[2]),
+    )
+    summary_rows: list[dict[str, object]] = []
+    relative_values: list[float] = []
+    for level_a, level_b in comparisons:
+        series_a = np.asarray([gaps[level_a][period] for period in periods])
+        series_b = np.asarray([gaps[level_b][period] for period in periods])
+        difference_rms = float(sqrt(float(np.mean((series_a - series_b) ** 2))))
+        relative = difference_rms / reference_rms
+        relative_values.append(relative)
+        summary_rows.append(
+            {
+                "comparison": f"{level_a} vs {level_b}",
+                "months_compared": len(periods),
+                "common_start": periods[0].replace("M", "-"),
+                "common_end": periods[-1].replace("M", "-"),
+                "level_a_mean_gap_pp": f"{float(np.mean(series_a)):.10f}",
+                "level_b_mean_gap_pp": f"{float(np.mean(series_b)):.10f}",
+                "reference_7_rms_gap_pp": f"{reference_rms:.10f}",
+                "pairwise_difference_rms_pp": f"{difference_rms:.10f}",
+                "relative_rms_difference": f"{relative:.10f}",
+                "stability_threshold": "0.2000000000",
+                "pass": str(relative < 0.20).lower(),
+                "notes": (
+                    "Fine-level quintile weights equal HIES seven-group shares "
+                    "times official within-group shares."
+                ),
+            }
+        )
+    overall_relative = max(relative_values)
+    overall_pass = overall_relative < 0.20
+    summary_rows.append(
+        {
+            "comparison": "OVERALL_MAX_PAIRWISE",
+            "months_compared": len(periods),
+            "common_start": periods[0].replace("M", "-"),
+            "common_end": periods[-1].replace("M", "-"),
+            "level_a_mean_gap_pp": "",
+            "level_b_mean_gap_pp": "",
+            "reference_7_rms_gap_pp": f"{reference_rms:.10f}",
+            "pairwise_difference_rms_pp": "",
+            "relative_rms_difference": f"{overall_relative:.10f}",
+            "stability_threshold": "0.2000000000",
+            "pass": str(overall_pass).lower(),
+            "notes": (
+                "Pass requires the largest of the three pairwise relative RMS "
+                "differences to be strictly below 20 percent."
+            ),
+        }
+    )
+
+    if write_outputs:
+        write_csv(
+            ROOT / "results" / "quintile_level_invariance_monthly.csv",
+            monthly_rows,
+            [
+                "period",
+                "classification_level",
+                "component_count",
+                "q1_yoy_pct",
+                "q5_yoy_pct",
+                "q1_minus_q5_pp",
+            ],
+        )
+        write_csv(
+            ROOT / "results" / "quintile_level_weight_audit.csv",
+            weight_audit_rows,
+            [
+                "classification_level",
+                "year",
+                "group",
+                "component_count",
+                "weight_sum",
+                "max_parent_recovery_abs_difference",
+            ],
+        )
+        write_csv(
+            ROOT / "results" / "tables" / "table_04_level_invariance.csv",
+            summary_rows,
+            [
+                "comparison",
+                "months_compared",
+                "common_start",
+                "common_end",
+                "level_a_mean_gap_pp",
+                "level_b_mean_gap_pp",
+                "reference_7_rms_gap_pp",
+                "pairwise_difference_rms_pp",
+                "relative_rms_difference",
+                "stability_threshold",
+                "pass",
+                "notes",
+            ],
+        )
+        _refresh_results_manifest(
+            {
+                "gate_a_level_invariance_pass": overall_pass,
+                "gate_a_level_invariance_relative_max": round(overall_relative, 10),
+                "quantitative_quintile_claim_allowed": overall_pass,
+                "diagnostic_next_step": (
+                    "continue_quintile_analysis_with_gate_a_limitation"
+                    if overall_pass
+                    else "restrict_quintile_results_to_qualitative_claims"
+                ),
+            }
+        )
+    return {
+        "pass": overall_pass,
+        "threshold": 0.20,
+        "months_compared": len(periods),
+        "common_start": periods[0],
+        "common_end": periods[-1],
+        "reference_7_rms_gap_pp": reference_rms,
+        "overall_relative_rms_difference": overall_relative,
+        "pairwise_rows": summary_rows[:-1],
+        "level_gap_summary": {
+            level: {
+                "mean_gap_pp": float(fmean(gaps[level].values())),
+                "rms_gap_pp": float(
+                    sqrt(fmean(value * value for value in gaps[level].values()))
+                ),
+                "max_abs_gap_pp": max(abs(value) for value in gaps[level].values()),
+            }
+            for level in level_order
+        },
     }
 
 
@@ -2289,6 +2633,14 @@ def main() -> int:
         print(
             "REPORTED: Gate A remains below specification after all three debug "
             "rounds; proceed to the preregistered 7/40/finest-level invariance check."
+        )
+        invariance = level_invariance_check(write_outputs=True)
+        print(
+            "Level invariance: "
+            f"maximum pairwise relative RMS difference="
+            f"{invariance['overall_relative_rms_difference']:.10f}; "
+            f"threshold < {invariance['threshold']:.2f}; "
+            f"pass={invariance['pass']}."
         )
         return 0
     print("PASS: Gate A met the unchanged hard threshold.")

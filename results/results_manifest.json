@@ -1,5 +1,5 @@
 {
-  "diagnostic_next_step": "report_gate_a_and_run_level_invariance_check",
+  "diagnostic_next_step": "continue_quintile_analysis_with_gate_a_limitation",
   "files": [
     {
       "bytes": 10430,
@@ -52,6 +52,16 @@
       "sha256": "57cf1260a5bb3b6bb2958d279ad9d14c8627b61ef21315b16ca7923f4b3bd534"
     },
     {
+      "bytes": 2879,
+      "path": "results/quintile_level_invariance_monthly.csv",
+      "sha256": "63fb40773b2a60aae7d8e9641398e2bcfe6694dc3a63a7d5fc43c81804770492"
+    },
+    {
+      "bytes": 822,
+      "path": "results/quintile_level_weight_audit.csv",
+      "sha256": "88797bb1b20a7c459717322d5b4d66ba6fa86958e433d8fb75ded9ec349e309e"
+    },
+    {
       "bytes": 10487,
       "path": "results/tables/table_00_data_availability_audit.csv",
       "sha256": "f42002ade01397c2f077dd270c407d4bbf9e7dc3a85d6ed7db92ec01a302117b"
@@ -70,17 +80,25 @@
       "bytes": 1434,
       "path": "results/tables/table_03_external_diagnostics.csv",
       "sha256": "9752695fc29f2341642592ec0ba43548e03d66611c325a4c08b4c1f73a3158d6"
+    },
+    {
+      "bytes": 1116,
+      "path": "results/tables/table_04_level_invariance.csv",
+      "sha256": "4b0971d43c3c0f31a3fc850c7081fa563f5d6c561a422c274e7a979f2a1481fb"
     }
   ],
   "gate_a_debug_hypotheses_all_excluded": true,
   "gate_a_debug_rounds_completed_current_cycle": 3,
   "gate_a_definition_aligned_start": "2018-12",
+  "gate_a_level_invariance_pass": true,
+  "gate_a_level_invariance_relative_max": 0.0964854802,
   "gate_a_pass": false,
   "gate_a_threshold_pp": 0.02,
   "gate_a_worst_observation": 59,
   "generated_at": "2026-08-09",
   "months_after_gate_a_worst": 26,
   "official_method_source": "S6_CPI_METHOD pages 2-4",
+  "quantitative_quintile_claim_allowed": true,
   "rounding_monte_carlo_interpretation": "rounding_sufficient_by_magnitude",
   "rounding_observed_percentile": 31.86,
   "three_round_limit_reached": true,
