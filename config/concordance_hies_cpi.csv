@@ -1,0 +1,7 @@
+hies_code,hies_label_en,hies_label_zh,cpi_code,cpi_label_zh,included,allocation_rule,notes
+F01,Food and non-alcoholic beverages,食物及非酒精飲料,CPI01,食物類,true,direct,階段1可行性對應
+F03,Clothing and footwear,衣著及鞋類,CPI02,衣著類,true,direct,階段1可行性對應
+F04,"Housing, water, electricity, gas and other fuels",住宅水電燃氣及其他燃料,CPI03,居住類,true,direct,階段1可行性對應
+F06,Health,醫療保健,CPI05,醫藥保健類,true,direct,階段1可行性對應
+F07,Transport,交通,CPI04,交通及通訊類,true,aggregate_with_F08,階段1可行性對應；完整對應時與通訊合併
+

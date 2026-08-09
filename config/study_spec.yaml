@@ -1,0 +1,34 @@
+study_title: "台灣分群通膨率：家庭消費結構差異下的物價衡量"
+author: "楊世永"
+author_email: "sheyung21@gmail.com"
+
+cpi_official_base: "民國110年=100"
+study_index_base: "2018年=100"
+weight_reference_year: 2018
+
+price_start: "2018-01"
+price_end: "2025-12"
+weight_years: [2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024]
+
+official_table_ids:
+  cpi_basic: "A030101015"
+  cpi_commodity_nature: "A030102015"
+  cpi_special: "A030103015"
+
+thresholds:
+  minimum_hies_years: 5
+  target_hies_years: 8
+  maximum_unmatched_expenditure_share: 0.20
+  limitation_excluded_share: 0.05
+  external_max_absolute_yoy_difference_pp: 0.05
+
+inference:
+  confidence_level: 0.95
+  bootstrap_replications: 10000
+  random_seed: 20260809
+  multiple_testing: "holm"
+
+determinism:
+  csv_float_decimals: 10
+  sort_keys: true
+
