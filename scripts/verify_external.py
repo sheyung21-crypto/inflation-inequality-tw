@@ -14,9 +14,16 @@ import json
 import re
 import sys
 from collections import Counter
+from math import ceil
 from pathlib import Path
 from statistics import fmean
 from typing import Mapping
+
+import numpy as np
+from reportlab.lib.colors import HexColor
+from reportlab.lib.pagesizes import landscape, letter
+from reportlab.pdfgen import canvas
+from scipy import stats
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,6 +58,11 @@ GATE_A_THRESHOLD_PP = 0.02
 GATE_A_START = "2018M12"
 GATE_A_END = "2025M12"
 GATE_B_START = "2018M01"
+MONTE_CARLO_REPLICATIONS = 10_000
+MONTE_CARLO_SEED = 20260809
+MONTE_CARLO_BATCH_SIZE = 500
+ROUNDING_HALF_WIDTH = 0.005
+LJUNG_BOX_LAGS = 12
 
 WEIGHT_FILES = {
     2018: "cpi_weights_2018.pdf",
@@ -260,8 +272,389 @@ def _machine_format_precision(raw_dir: Path) -> dict[str, object]:
     }
 
 
+def _rounding_monte_carlo(
+    category_series: Mapping[str, Mapping[str, float]],
+    weights_by_year: Mapping[int, Mapping[str, float]],
+    official_series: Mapping[str, float],
+    observed_maximum: float,
+    *,
+    replications: int = MONTE_CARLO_REPLICATIONS,
+    seed: int = MONTE_CARLO_SEED,
+) -> dict[str, object]:
+    """Simulate independently rounded component and official CPI levels."""
+
+    if replications <= 0:
+        raise ValueError("Monte Carlo replications must be positive")
+    periods = ["2017M12"] + [
+        f"{year}M{month:02d}"
+        for year in range(2018, 2026)
+        for month in range(1, 13)
+    ]
+    codes = sorted(category_series)
+    if not codes:
+        raise ValueError("No component series supplied to rounding simulation")
+    for period in periods:
+        if period not in official_series or any(
+            period not in category_series[code] for code in codes
+        ):
+            raise ValueError(f"Missing Monte Carlo source value for {period}")
+    for year in range(2018, 2026):
+        if set(weights_by_year[year]) != set(codes):
+            raise ValueError(f"Monte Carlo weight codes differ in {year}")
+
+    component_base = np.asarray(
+        [[float(category_series[code][period]) for period in periods] for code in codes],
+        dtype=np.float64,
+    )
+    official_base = np.asarray(
+        [float(official_series[period]) for period in periods], dtype=np.float64
+    )
+    period_index = {period: index for index, period in enumerate(periods)}
+    maxima = np.empty(replications, dtype=np.float64)
+    rng = np.random.default_rng(seed)
+
+    for batch_start in range(0, replications, MONTE_CARLO_BATCH_SIZE):
+        batch_end = min(batch_start + MONTE_CARLO_BATCH_SIZE, replications)
+        batch_size = batch_end - batch_start
+        components = component_base[np.newaxis, :, :] + rng.uniform(
+            -ROUNDING_HALF_WIDTH,
+            ROUNDING_HALF_WIDTH,
+            size=(batch_size, len(codes), len(periods)),
+        )
+        official = official_base[np.newaxis, :] + rng.uniform(
+            -ROUNDING_HALF_WIDTH,
+            ROUNDING_HALF_WIDTH,
+            size=(batch_size, len(periods)),
+        )
+        reconstructed = np.empty((batch_size, len(periods)), dtype=np.float64)
+        reconstructed[:, 0] = 100.0
+        previous_link = reconstructed[:, 0].copy()
+
+        for year in range(2018, 2026):
+            weights = np.asarray(
+                [float(weights_by_year[year][code]) for code in codes],
+                dtype=np.float64,
+            )
+            previous_december_index = period_index[f"{year - 1}M12"]
+            month_indices = np.asarray(
+                [period_index[f"{year}M{month:02d}"] for month in range(1, 13)]
+            )
+            denominator = np.sum(
+                components[:, :, previous_december_index]
+                * weights[np.newaxis, :],
+                axis=1,
+            )
+            numerators = np.sum(
+                components[:, :, month_indices]
+                * weights[np.newaxis, :, np.newaxis],
+                axis=1,
+            )
+            reconstructed[:, month_indices] = (
+                previous_link[:, np.newaxis]
+                * numerators
+                / denominator[:, np.newaxis]
+            )
+            previous_link = reconstructed[:, month_indices[-1]].copy()
+
+        reconstructed_yoy = 100.0 * (
+            reconstructed[:, 12:] / reconstructed[:, :-12] - 1.0
+        )
+        official_yoy = 100.0 * (official[:, 12:] / official[:, :-12] - 1.0)
+        maxima[batch_start:batch_end] = np.max(
+            np.abs(reconstructed_yoy - official_yoy), axis=1
+        )
+
+    median, percentile_95, percentile_99 = np.quantile(
+        maxima, [0.50, 0.95, 0.99], method="linear"
+    )
+    observed_percentile = 100.0 * float(np.mean(maxima <= observed_maximum))
+    if observed_maximum <= percentile_95:
+        interpretation = "rounding_sufficient_by_magnitude"
+    elif observed_maximum > percentile_99:
+        interpretation = "rounding_insufficient_by_magnitude"
+    else:
+        interpretation = "rounding_partially_explains_magnitude"
+    return {
+        "maxima": maxima,
+        "mean": float(np.mean(maxima)),
+        "median": float(median),
+        "percentile_95": float(percentile_95),
+        "percentile_99": float(percentile_99),
+        "observed_maximum": float(observed_maximum),
+        "observed_percentile": observed_percentile,
+        "interpretation": interpretation,
+        "replications": replications,
+        "seed": seed,
+    }
+
+
+def _ljung_box(values: np.ndarray, lags: int) -> tuple[float, float, float]:
+    """Return Ljung-Box Q, p-value, and lag-one autocorrelation."""
+
+    n = len(values)
+    if not 1 <= lags < n:
+        raise ValueError("Ljung-Box lags must be between one and n - 1")
+    centered = values - np.mean(values)
+    denominator = float(np.dot(centered, centered))
+    if denominator <= 0:
+        raise ValueError("Ljung-Box requires a nonconstant series")
+    autocorrelations = np.asarray(
+        [
+            float(np.dot(centered[lag:], centered[:-lag]) / denominator)
+            for lag in range(1, lags + 1)
+        ]
+    )
+    lag_numbers = np.arange(1, lags + 1, dtype=np.float64)
+    statistic = float(
+        n
+        * (n + 2)
+        * np.sum(autocorrelations**2 / (n - lag_numbers))
+    )
+    return statistic, float(stats.chi2.sf(statistic, lags)), float(
+        autocorrelations[0]
+    )
+
+
+def _format_p_value(value: float) -> str:
+    return f"{value:.10e}" if value < 1e-9 else f"{value:.10f}"
+
+
+def _time_structure_diagnostics(
+    monthly: list[dict[str, object]],
+) -> dict[str, object]:
+    """Test trend, autocorrelation, and mean bias in Gate A errors."""
+
+    signed = np.asarray(
+        [float(row["difference_pp"]) for row in monthly], dtype=np.float64
+    )
+    absolute = np.abs(signed)
+    time_index = np.arange(len(monthly), dtype=np.float64)
+    trend = stats.linregress(time_index, absolute)
+    mean_test = stats.ttest_1samp(signed, popmean=0.0)
+    mean_standard_error = float(np.std(signed, ddof=1) / np.sqrt(len(signed)))
+    ljung_box_statistic, ljung_box_p, lag_one = _ljung_box(
+        signed, LJUNG_BOX_LAGS
+    )
+    worst_index = int(np.argmax(absolute))
+    rows = [
+        {
+            "diagnostic_id": "ABSOLUTE_ERROR_TIME_TREND",
+            "series": "absolute year-over-year difference",
+            "estimate": f"{trend.slope:.10f}",
+            "standard_error": f"{trend.stderr:.10f}",
+            "test_statistic": f"{(trend.slope / trend.stderr):.10f}",
+            "df_or_lags": str(len(signed) - 2),
+            "p_value": _format_p_value(float(trend.pvalue)),
+            "significant_0_05": str(trend.pvalue < 0.05).lower(),
+            "notes": "OLS slope in percentage points per month; two-sided t test.",
+        },
+        {
+            "diagnostic_id": "SIGNED_ERROR_LJUNG_BOX_12",
+            "series": "signed year-over-year difference",
+            "estimate": f"{lag_one:.10f}",
+            "standard_error": "",
+            "test_statistic": f"{ljung_box_statistic:.10f}",
+            "df_or_lags": str(LJUNG_BOX_LAGS),
+            "p_value": _format_p_value(ljung_box_p),
+            "significant_0_05": str(ljung_box_p < 0.05).lower(),
+            "notes": "Estimate is lag-one autocorrelation; Q test uses 12 monthly lags.",
+        },
+        {
+            "diagnostic_id": "MEAN_SIGNED_ERROR",
+            "series": "signed year-over-year difference",
+            "estimate": f"{float(np.mean(signed)):.10f}",
+            "standard_error": f"{mean_standard_error:.10f}",
+            "test_statistic": f"{float(mean_test.statistic):.10f}",
+            "df_or_lags": str(len(signed) - 1),
+            "p_value": _format_p_value(float(mean_test.pvalue)),
+            "significant_0_05": str(float(mean_test.pvalue) < 0.05).lower(),
+            "notes": "Two-sided one-sample t test against zero; estimate is percentage points.",
+        },
+        {
+            "diagnostic_id": "MAXIMUM_ABSOLUTE_ERROR_LOCATION",
+            "series": "absolute year-over-year difference",
+            "estimate": str(worst_index + 1),
+            "standard_error": "",
+            "test_statistic": "",
+            "df_or_lags": str(len(signed)),
+            "p_value": "",
+            "significant_0_05": "",
+            "notes": (
+                f"Maximum occurs at {monthly[worst_index]['period']}, observation "
+                f"{worst_index + 1} of {len(signed)}; "
+                f"{len(signed) - worst_index - 1} months follow it."
+            ),
+        },
+    ]
+    series_rows = [
+        {
+            "period": row["period"],
+            "time_index": index,
+            "signed_difference_pp": f"{signed[index]:.10f}",
+            "absolute_difference_pp": f"{absolute[index]:.10f}",
+            "fitted_absolute_difference_pp": f"{(trend.intercept + trend.slope * index):.10f}",
+        }
+        for index, row in enumerate(monthly)
+    ]
+    return {
+        "rows": rows,
+        "series_rows": series_rows,
+        "trend_slope": float(trend.slope),
+        "trend_intercept": float(trend.intercept),
+        "trend_p_value": float(trend.pvalue),
+        "ljung_box_p_value": ljung_box_p,
+        "mean_p_value": float(mean_test.pvalue),
+        "worst_observation": worst_index + 1,
+        "months_after_worst": len(signed) - worst_index - 1,
+        "requires_method_review": any(
+            p_value < 0.05
+            for p_value in (
+                float(trend.pvalue),
+                ljung_box_p,
+                float(mean_test.pvalue),
+            )
+        ),
+    }
+
+
+def _write_error_time_pdf(
+    path: Path,
+    time_structure: Mapping[str, object],
+    threshold: float,
+) -> None:
+    """Write the preregistered absolute-error time plot as vector PDF."""
+
+    series_rows = list(time_structure["series_rows"])
+    absolute = [float(row["absolute_difference_pp"]) for row in series_rows]
+    fitted = [float(row["fitted_absolute_difference_pp"]) for row in series_rows]
+    periods = [str(row["period"]) for row in series_rows]
+    worst_index = max(range(len(absolute)), key=absolute.__getitem__)
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    page_width, page_height = landscape(letter)
+    pdf = canvas.Canvas(
+        str(path), pagesize=(page_width, page_height), invariant=1
+    )
+    pdf.setTitle("Gate A absolute year-over-year reconstruction error")
+    pdf.setFont("Helvetica-Bold", 15)
+    pdf.drawString(54, page_height - 48, "Gate A absolute year-over-year reconstruction error")
+    pdf.setFont("Helvetica", 9)
+    pdf.setFillColor(HexColor("#4B5563"))
+    pdf.drawString(
+        54,
+        page_height - 64,
+        "Official seven-group weights; 85 monthly comparisons, 2018-12 to 2025-12",
+    )
+
+    left, right, bottom, top = 70.0, page_width - 34.0, 76.0, page_height - 92.0
+    plot_width, plot_height = right - left, top - bottom
+    y_top = max(0.04, ceil(max(absolute) / 0.01) * 0.01)
+
+    def x_position(index: int) -> float:
+        return left + plot_width * index / (len(absolute) - 1)
+
+    def y_position(value: float) -> float:
+        return bottom + plot_height * value / y_top
+
+    pdf.setStrokeColor(HexColor("#9CA3AF"))
+    pdf.setFillColor(HexColor("#374151"))
+    pdf.setLineWidth(0.7)
+    pdf.line(left, bottom, right, bottom)
+    pdf.line(left, bottom, left, top)
+    for tick in np.arange(0.0, y_top + 0.0001, 0.01):
+        y = y_position(float(tick))
+        pdf.setStrokeColor(HexColor("#E5E7EB"))
+        pdf.line(left, y, right, y)
+        pdf.setFillColor(HexColor("#374151"))
+        pdf.setFont("Helvetica", 8)
+        pdf.drawRightString(left - 8, y - 3, f"{tick:.2f}")
+    for index in range(0, len(periods), 12):
+        x = x_position(index)
+        pdf.setStrokeColor(HexColor("#9CA3AF"))
+        pdf.line(x, bottom, x, bottom - 4)
+        pdf.saveState()
+        pdf.translate(x + 2, bottom - 10)
+        pdf.rotate(-35)
+        pdf.setFillColor(HexColor("#374151"))
+        pdf.setFont("Helvetica", 7)
+        if index == 0:
+            pdf.drawString(0, 0, periods[index])
+        else:
+            pdf.drawRightString(0, 0, periods[index])
+        pdf.restoreState()
+    pdf.setFont("Helvetica", 8)
+    pdf.setFillColor(HexColor("#374151"))
+    pdf.drawCentredString((left + right) / 2, 24, "Month")
+    pdf.saveState()
+    pdf.translate(20, (bottom + top) / 2)
+    pdf.rotate(90)
+    pdf.drawCentredString(0, 0, "Absolute difference (percentage points)")
+    pdf.restoreState()
+
+    pdf.setDash(4, 3)
+    pdf.setStrokeColor(HexColor("#6B7280"))
+    threshold_y = y_position(threshold)
+    pdf.line(left, threshold_y, right, threshold_y)
+    pdf.setDash()
+    pdf.setFont("Helvetica", 7)
+    pdf.setFillColor(HexColor("#6B7280"))
+    pdf.drawRightString(
+        right, threshold_y + 4, f"Current {threshold:.2f} pp threshold"
+    )
+
+    pdf.setStrokeColor(HexColor("#2563EB"))
+    pdf.setLineWidth(1.2)
+    observed_path = pdf.beginPath()
+    observed_path.moveTo(x_position(0), y_position(absolute[0]))
+    for index, value in enumerate(absolute[1:], start=1):
+        observed_path.lineTo(x_position(index), y_position(value))
+    pdf.drawPath(observed_path)
+    pdf.setFillColor(HexColor("#2563EB"))
+    for index, value in enumerate(absolute):
+        pdf.circle(x_position(index), y_position(value), 1.5, stroke=0, fill=1)
+
+    pdf.setStrokeColor(HexColor("#DC2626"))
+    pdf.setLineWidth(1.4)
+    pdf.line(
+        x_position(0),
+        y_position(fitted[0]),
+        x_position(len(fitted) - 1),
+        y_position(fitted[-1]),
+    )
+    worst_x, worst_y = x_position(worst_index), y_position(absolute[worst_index])
+    pdf.setFillColor(HexColor("#111827"))
+    pdf.setFont("Helvetica-Bold", 8)
+    pdf.drawString(
+        min(worst_x + 6, right - 115),
+        min(worst_y + 7, top - 8),
+        f"Max {absolute[worst_index]:.5f} pp ({periods[worst_index]})",
+    )
+
+    pdf.setFont("Helvetica", 8)
+    pdf.setFillColor(HexColor("#374151"))
+    pdf.drawString(
+        left,
+        42,
+        "Blue: observed absolute error    Red: OLS time trend    Gray dashed: current hard threshold",
+    )
+    pdf.drawRightString(
+        right,
+        42,
+        "Slope p={:.4f} | Ljung-Box(12) p={:.2e} | Mean-error p={:.4f}".format(
+            time_structure["trend_p_value"],
+            time_structure["ljung_box_p_value"],
+            time_structure["mean_p_value"],
+        ),
+    )
+    pdf.showPage()
+    pdf.save()
+
+
 def _write_gate_a_outputs(
-    monthly: list[dict[str, object]], diagnostics: list[dict[str, object]]
+    monthly: list[dict[str, object]],
+    diagnostics: list[dict[str, object]],
+    rounding: Mapping[str, object],
+    time_structure: Mapping[str, object],
 ) -> None:
     write_csv(
         ROOT / "results" / "gate_a_monthly.csv",
@@ -291,13 +684,116 @@ def _write_gate_a_outputs(
             "notes",
         ],
     )
-    files = sorted((ROOT / "results").rglob("*.csv"))
+    write_csv(
+        ROOT / "results" / "gate_a_rounding_monte_carlo.csv",
+        [
+            {
+                "simulation": index,
+                "max_absolute_yoy_difference_pp": f"{float(value):.10f}",
+            }
+            for index, value in enumerate(rounding["maxima"], start=1)
+        ],
+        ["simulation", "max_absolute_yoy_difference_pp"],
+    )
+    write_csv(
+        ROOT / "results" / "gate_a_rounding_summary.csv",
+        [
+            {
+                "random_seed": rounding["seed"],
+                "replications": rounding["replications"],
+                "rounding_half_width_index_points": f"{ROUNDING_HALF_WIDTH:.10f}",
+                "observed_max_absolute_yoy_difference_pp": f"{rounding['observed_maximum']:.10f}",
+                "simulated_mean_pp": f"{rounding['mean']:.10f}",
+                "simulated_median_pp": f"{rounding['median']:.10f}",
+                "simulated_percentile_95_pp": f"{rounding['percentile_95']:.10f}",
+                "simulated_percentile_99_pp": f"{rounding['percentile_99']:.10f}",
+                "observed_percentile": f"{rounding['observed_percentile']:.10f}",
+                "interpretation": rounding["interpretation"],
+                "time_structure_requires_method_review": str(
+                    time_structure["requires_method_review"]
+                ).lower(),
+                "next_step": (
+                    "section_2_official_linking_method_review"
+                    if time_structure["requires_method_review"]
+                    or rounding["interpretation"]
+                    != "rounding_sufficient_by_magnitude"
+                    else "section_3_gate_respecification"
+                ),
+            }
+        ],
+        [
+            "random_seed",
+            "replications",
+            "rounding_half_width_index_points",
+            "observed_max_absolute_yoy_difference_pp",
+            "simulated_mean_pp",
+            "simulated_median_pp",
+            "simulated_percentile_95_pp",
+            "simulated_percentile_99_pp",
+            "observed_percentile",
+            "interpretation",
+            "time_structure_requires_method_review",
+            "next_step",
+        ],
+    )
+    write_csv(
+        ROOT / "results" / "gate_a_time_structure.csv",
+        list(time_structure["rows"]),
+        [
+            "diagnostic_id",
+            "series",
+            "estimate",
+            "standard_error",
+            "test_statistic",
+            "df_or_lags",
+            "p_value",
+            "significant_0_05",
+            "notes",
+        ],
+    )
+    write_csv(
+        ROOT / "results" / "gate_a_error_time.csv",
+        list(time_structure["series_rows"]),
+        [
+            "period",
+            "time_index",
+            "signed_difference_pp",
+            "absolute_difference_pp",
+            "fitted_absolute_difference_pp",
+        ],
+    )
+    _write_error_time_pdf(
+        ROOT / "results" / "figures" / "figure_01_gate_a_absolute_yoy_error.pdf",
+        time_structure,
+        GATE_A_THRESHOLD_PP,
+    )
+    files = sorted(
+        path
+        for path in (ROOT / "results").rglob("*")
+        if path.is_file() and path.name != "results_manifest.json"
+    )
     write_json(
         ROOT / "results" / "results_manifest.json",
         {
             "gate_a_pass": diagnostics[0]["gate_pass"] == "true",
             "gate_a_threshold_pp": GATE_A_THRESHOLD_PP,
             "gate_a_definition_aligned_start": GATE_A_START.replace("M", "-"),
+            "rounding_monte_carlo_interpretation": rounding["interpretation"],
+            "rounding_observed_percentile": round(
+                float(rounding["observed_percentile"]), 10
+            ),
+            "time_structure_requires_method_review": time_structure[
+                "requires_method_review"
+            ],
+            "diagnostic_next_step": (
+                "section_2_official_linking_method_review"
+                if time_structure["requires_method_review"]
+                or rounding["interpretation"]
+                != "rounding_sufficient_by_magnitude"
+                else "section_3_gate_respecification"
+            ),
+            "gate_a_worst_observation": time_structure["worst_observation"],
+            "months_after_gate_a_worst": time_structure["months_after_worst"],
             "files": [
                 {
                     "path": str(path.relative_to(ROOT)).replace("\\", "/"),
@@ -547,9 +1043,21 @@ def gate_a(write_outputs: bool = True) -> dict[str, object]:
 
     maximum = max(float(row["absolute_difference_pp"]) for row in monthly)
     worst = max(monthly, key=lambda row: float(row["absolute_difference_pp"]))
+    rounding = _rounding_monte_carlo(
+        top_prices,
+        top_weights,
+        top["official"],
+        maximum,
+    )
+    time_structure = _time_structure_diagnostics(monthly)
     passed = maximum < GATE_A_THRESHOLD_PP
     if write_outputs:
-        _write_gate_a_outputs(monthly, diagnostics)
+        _write_gate_a_outputs(
+            monthly,
+            diagnostics,
+            rounding,
+            time_structure,
+        )
     return {
         "pass": passed,
         "threshold_pp": GATE_A_THRESHOLD_PP,
@@ -558,6 +1066,8 @@ def gate_a(write_outputs: bool = True) -> dict[str, object]:
         "periods_compared": len(monthly),
         "monthly": monthly,
         "diagnostics": diagnostics,
+        "rounding": rounding,
+        "time_structure": time_structure,
     }
 
 
@@ -632,6 +1142,21 @@ def main() -> int:
         f"max |difference|={result['max_absolute_difference_pp']:.10f} pp "
         f"at {result['worst_period']} across {result['periods_compared']} months "
         f"(threshold < {GATE_A_THRESHOLD_PP:.2f} pp)."
+    )
+    rounding = result["rounding"]
+    time_structure = result["time_structure"]
+    print(
+        "Rounding Monte Carlo: "
+        f"mean={rounding['mean']:.10f}, median={rounding['median']:.10f}, "
+        f"p95={rounding['percentile_95']:.10f}, "
+        f"p99={rounding['percentile_99']:.10f} pp; "
+        f"observed percentile={rounding['observed_percentile']:.2f}."
+    )
+    print(
+        "Time structure: "
+        f"trend p={time_structure['trend_p_value']:.10f}, "
+        f"Ljung-Box(12) p={time_structure['ljung_box_p_value']:.10e}, "
+        f"mean-error p={time_structure['mean_p_value']:.10f}."
     )
     if not result["pass"]:
         print("FAIL: hard Gate A was not met; Gate B decomposition and later stages were not run.")

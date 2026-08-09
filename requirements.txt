@@ -2,5 +2,6 @@ numpy>=2.0,<3
 pypdf>=6,<7
 pytest>=8,<10
 PyYAML>=6,<7
+reportlab>=4.4,<5
 scipy>=1.14,<2
 xlrd>=2.0,<3

@@ -2,5 +2,6 @@ numpy==2.4.2
 pypdf==6.10.0
 pytest==9.0.2
 PyYAML==6.0.3
+reportlab==4.4.9
 scipy==1.17.0
 xlrd==2.0.1

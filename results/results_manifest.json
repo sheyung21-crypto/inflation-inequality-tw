@@ -1,14 +1,40 @@
 {
+  "diagnostic_next_step": "section_2_official_linking_method_review",
   "files": [
+    {
+      "bytes": 10341,
+      "path": "results/figures/figure_01_gate_a_absolute_yoy_error.pdf",
+      "sha256": "67d9f09e60cfe90fd7dcb974d724038b80ddfa4fcaf75c1209707d582a2644cc"
+    },
     {
       "bytes": 2151,
       "path": "results/gate_a_diagnostics.csv",
       "sha256": "cde1a4a78b5df726745b0521b452f0def24787e96b8550201db8ada5af90a1cc"
     },
     {
+      "bytes": 4378,
+      "path": "results/gate_a_error_time.csv",
+      "sha256": "b8552dc34cc124b1e0642a203b33c1ff452105705e57a3a76417e87c371daa30"
+    },
+    {
       "bytes": 5708,
       "path": "results/gate_a_monthly.csv",
       "sha256": "9a64ba5fe69b74ad7e529b1e7d581a5d383a1f14b3eabedd725936a59688426e"
+    },
+    {
+      "bytes": 178936,
+      "path": "results/gate_a_rounding_monte_carlo.csv",
+      "sha256": "dd87ddd5dbe0ddc0662510f9d7c2dc12585077ddfd668e325de0de6f08b806ec"
+    },
+    {
+      "bytes": 459,
+      "path": "results/gate_a_rounding_summary.csv",
+      "sha256": "c48b4caca31c716e25e3098fb139047295c13e197994e39eca4cfd5748958ca2"
+    },
+    {
+      "bytes": 797,
+      "path": "results/gate_a_time_structure.csv",
+      "sha256": "92fff04ee0f76246555e93e1240fcdfabdaf7a6f39e891086790e8dc50d348ad"
     },
     {
       "bytes": 2738,
@@ -29,5 +55,10 @@
   "gate_a_definition_aligned_start": "2018-12",
   "gate_a_pass": false,
   "gate_a_threshold_pp": 0.02,
-  "generated_at": "2026-08-09"
+  "gate_a_worst_observation": 77,
+  "generated_at": "2026-08-09",
+  "months_after_gate_a_worst": 8,
+  "rounding_monte_carlo_interpretation": "rounding_sufficient_by_magnitude",
+  "rounding_observed_percentile": 16.94,
+  "time_structure_requires_method_review": true
 }
