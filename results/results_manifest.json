@@ -1,40 +1,45 @@
 {
-  "diagnostic_next_step": "section_2_official_linking_method_review",
+  "diagnostic_next_step": "round_3_hierarchical_validation",
   "files": [
     {
-      "bytes": 10341,
+      "bytes": 10339,
       "path": "results/figures/figure_01_gate_a_absolute_yoy_error.pdf",
-      "sha256": "67d9f09e60cfe90fd7dcb974d724038b80ddfa4fcaf75c1209707d582a2644cc"
+      "sha256": "5349eedcbbdcf8f6a3d3d0108ed03f16f8540270ca09ed11acdc8bb3f10bdc27"
     },
     {
-      "bytes": 2151,
+      "bytes": 2152,
       "path": "results/gate_a_diagnostics.csv",
-      "sha256": "cde1a4a78b5df726745b0521b452f0def24787e96b8550201db8ada5af90a1cc"
+      "sha256": "97510191140409a1418b8152737014caae8b2f2eb7d3e6b21b0286b50ccc3824"
     },
     {
-      "bytes": 4378,
+      "bytes": 4388,
       "path": "results/gate_a_error_time.csv",
-      "sha256": "b8552dc34cc124b1e0642a203b33c1ff452105705e57a3a76417e87c371daa30"
+      "sha256": "6b771bc54dd3a5585d9331ef4ec1ba6c29bf0b743867d89a8d2285a6da0bdfa5"
     },
     {
-      "bytes": 5708,
+      "bytes": 657,
+      "path": "results/gate_a_method_review.csv",
+      "sha256": "4d900e6e2d8bce7ddadf765ef1b20ba2071d05ebc60aaee5ab6d628db8a8d54c"
+    },
+    {
+      "bytes": 5726,
       "path": "results/gate_a_monthly.csv",
-      "sha256": "9a64ba5fe69b74ad7e529b1e7d581a5d383a1f14b3eabedd725936a59688426e"
+      "sha256": "dfb61d0635f06169b3a8f56f3730746808e8c39d9a0979c11eb7d3c92ebfd42a"
     },
     {
       "bytes": 178936,
       "path": "results/gate_a_rounding_monte_carlo.csv",
-      "sha256": "dd87ddd5dbe0ddc0662510f9d7c2dc12585077ddfd668e325de0de6f08b806ec"
+      "sha256": "b7ca074df1e56f7d7d58c2ccfe533a63d5a14cd4a44c834a368b57f05a5e6757"
     },
     {
-      "bytes": 459,
+      "bytes": 450,
       "path": "results/gate_a_rounding_summary.csv",
-      "sha256": "c48b4caca31c716e25e3098fb139047295c13e197994e39eca4cfd5748958ca2"
+      "sha256": "c572a8c37e4179d754f358a69f2a5d6ca84e54fce18506f4982d63482e86e2b1"
     },
     {
       "bytes": 797,
       "path": "results/gate_a_time_structure.csv",
-      "sha256": "92fff04ee0f76246555e93e1240fcdfabdaf7a6f39e891086790e8dc50d348ad"
+      "sha256": "57cf1260a5bb3b6bb2958d279ad9d14c8627b61ef21315b16ca7923f4b3bd534"
     },
     {
       "bytes": 2738,
@@ -55,10 +60,11 @@
   "gate_a_definition_aligned_start": "2018-12",
   "gate_a_pass": false,
   "gate_a_threshold_pp": 0.02,
-  "gate_a_worst_observation": 77,
+  "gate_a_worst_observation": 59,
   "generated_at": "2026-08-09",
-  "months_after_gate_a_worst": 8,
+  "months_after_gate_a_worst": 26,
+  "official_method_source": "S6_CPI_METHOD pages 2-4",
   "rounding_monte_carlo_interpretation": "rounding_sufficient_by_magnitude",
-  "rounding_observed_percentile": 16.94,
+  "rounding_observed_percentile": 31.86,
   "time_structure_requires_method_review": true
 }

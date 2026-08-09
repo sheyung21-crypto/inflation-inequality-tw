@@ -155,9 +155,11 @@ def laspeyres_annual_point_linked(
     """Point-link annual Laspeyres segments at each preceding December.
 
     This helper mirrors the official CPI compilation formula used by Gate A.
-    Published base-value weights are price-updated to the preceding December by
-    taking the ratio of their weighted component-index levels.  It is separate
-    from the manuscript's explicitly specified monthly chained sensitivity.
+    The published annual weights already represent consumption values updated
+    to the preceding December.  Therefore each annual segment is the weighted
+    arithmetic mean of component relatives to that December, multiplied by the
+    preceding-December linked total.  It is separate from the manuscript's
+    explicitly specified monthly chained sensitivity.
     """
     if not start_link_period.endswith("M12"):
         raise ValueError("The official annual link period must be December")
@@ -173,23 +175,18 @@ def laspeyres_annual_point_linked(
         weights = weights_by_year[year]
         _validate_weights(weights)
         previous_december = f"{year - 1}M12"
-        denominator = sum(
-            float(weight) * float(category_series[code][previous_december])
-            for code, weight in weights.items()
-            if float(weight) > 0
-        )
-        if denominator <= 0:
-            raise ValueError(f"Invalid link denominator for {year}")
         for month in range(1, 13):
             period = f"{year}M{month:02d}"
             if period > end:
                 break
-            numerator = sum(
-                float(weight) * float(category_series[code][period])
+            link = sum(
+                float(weight)
+                * float(category_series[code][period])
+                / float(category_series[code][previous_december])
                 for code, weight in weights.items()
                 if float(weight) > 0
             )
-            output[period] = previous_link_value * numerator / denominator
+            output[period] = previous_link_value * link
         december = f"{year}M12"
         if december in output:
             previous_link_value = output[december]
@@ -219,17 +216,14 @@ def laspeyres_annual_point_linked_monthly_weights(
                 raise ValueError(f"Missing weights for {period}")
             weights = weights_by_period[period]
             _validate_weights(weights)
-            denominator = sum(
-                float(weight) * float(category_series[code][previous_december])
+            link = sum(
+                float(weight)
+                * float(category_series[code][period])
+                / float(category_series[code][previous_december])
                 for code, weight in weights.items()
                 if float(weight) > 0
             )
-            numerator = sum(
-                float(weight) * float(category_series[code][period])
-                for code, weight in weights.items()
-                if float(weight) > 0
-            )
-            output[period] = previous_link_value * numerator / denominator
+            output[period] = previous_link_value * link
         december = f"{year}M12"
         if december in output:
             previous_link_value = output[december]

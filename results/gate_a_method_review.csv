@@ -1,0 +1,3 @@
+method_id,status,official_evidence,aggregation_formula,max_absolute_difference_pp,worst_period,conclusion
+OFFICIAL_DECEMBER_RELATIVES,retained,S6_CPI_METHOD pp.2-4: annual weights; December link; price-relative weighted arithmetic mean,"I[y,m]=I[y-1,12]*sum_i(w[i,y]*I[i,y,m]/I[i,y-1,12])",0.0453475118,2023-10,Definition-aligned formula used for the final Gate A rerun.
+RATIO_OF_WEIGHTED_LEVELS,superseded,No support in S6 for applying annual published weights as a ratio of two weighted level sums,"I[y,m]=I[y-1,12]*sum_i(w[i,y]*I[i,y,m])/sum_i(w[i,y]*I[i,y-1,12])",0.0330204480,2025-04,Pre-correction implementation retained only as an audit comparator.

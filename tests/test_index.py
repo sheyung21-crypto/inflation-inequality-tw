@@ -42,7 +42,7 @@ def test_annual_chained_uses_the_current_calendar_year_weights() -> None:
     assert index["2019M02"] == pytest.approx(117.5 * 1.025)
 
 
-def test_official_point_link_uses_previous_december_levels() -> None:
+def test_official_point_link_averages_relatives_to_previous_december() -> None:
     prices = {
         "a": {"2018M12": 80.0, "2019M01": 88.0, "2019M12": 96.0},
         "b": {"2018M12": 120.0, "2019M01": 120.0, "2019M12": 132.0},
@@ -53,4 +53,4 @@ def test_official_point_link_uses_previous_december_levels() -> None:
         start_link_period="2018M12",
         end="2019M01",
     )
-    assert index["2019M01"] == pytest.approx(104.0)
+    assert index["2019M01"] == pytest.approx(105.0)

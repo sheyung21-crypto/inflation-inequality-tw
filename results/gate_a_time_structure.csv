@@ -1,5 +1,5 @@
 diagnostic_id,series,estimate,standard_error,test_statistic,df_or_lags,p_value,significant_0_05,notes
-ABSOLUTE_ERROR_TIME_TREND,absolute year-over-year difference,0.0001235721,0.0000351304,3.5175217014,83,0.0007092841,true,OLS slope in percentage points per month; two-sided t test.
-SIGNED_ERROR_LJUNG_BOX_12,signed year-over-year difference,0.7418775782,,174.6826094047,12,5.2524286768e-31,true,Estimate is lag-one autocorrelation; Q test uses 12 monthly lags.
-MEAN_SIGNED_ERROR,signed year-over-year difference,-0.0023008731,0.0016360519,-1.4063570637,84,0.1633068242,false,Two-sided one-sample t test against zero; estimate is percentage points.
-MAXIMUM_ABSOLUTE_ERROR_LOCATION,absolute year-over-year difference,77,,,85,,,"Maximum occurs at 2025-04, observation 77 of 85; 8 months follow it."
+ABSOLUTE_ERROR_TIME_TREND,absolute year-over-year difference,0.0001342093,0.0000488951,2.7448440536,83,0.0074190602,true,OLS slope in percentage points per month; two-sided t test.
+SIGNED_ERROR_LJUNG_BOX_12,signed year-over-year difference,0.7487276939,,135.7127087219,12,4.3837026119e-23,true,Estimate is lag-one autocorrelation; Q test uses 12 monthly lags.
+MEAN_SIGNED_ERROR,signed year-over-year difference,-0.0075200222,0.0019165198,-3.9237904750,84,0.0001776185,true,Two-sided one-sample t test against zero; estimate is percentage points.
+MAXIMUM_ABSOLUTE_ERROR_LOCATION,absolute year-over-year difference,59,,,85,,,"Maximum occurs at 2023-10, observation 59 of 85; 26 months follow it."

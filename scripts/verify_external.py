@@ -202,6 +202,47 @@ def _annual_average_yoy(series: Mapping[str, float]) -> dict[str, float]:
     }
 
 
+def _legacy_ratio_of_weighted_levels(
+    category_series: Mapping[str, Mapping[str, float]],
+    weights_by_year: Mapping[int, Mapping[str, float]],
+    *,
+    start_link_period: str,
+    end: str,
+    initial_value: float = 100.0,
+) -> dict[str, float]:
+    """Reproduce the superseded Gate A formula for a transparent audit.
+
+    This is diagnostic only.  It is retained here, not in the public index
+    module, so the pre-correction result remains exactly reproducible without
+    presenting the formula as an admissible CPI estimator.
+    """
+
+    output = {start_link_period: float(initial_value)}
+    previous_link_value = float(initial_value)
+    for year in range(int(start_link_period[:4]) + 1, int(end[:4]) + 1):
+        weights = weights_by_year[year]
+        previous_december = f"{year - 1}M12"
+        denominator = sum(
+            float(weight) * float(category_series[code][previous_december])
+            for code, weight in weights.items()
+            if float(weight) > 0
+        )
+        for month in range(1, 13):
+            period = f"{year}M{month:02d}"
+            if period > end:
+                break
+            numerator = sum(
+                float(weight) * float(category_series[code][period])
+                for code, weight in weights.items()
+                if float(weight) > 0
+            )
+            output[period] = previous_link_value * numerator / denominator
+        december = f"{year}M12"
+        if december in output:
+            previous_link_value = output[december]
+    return output
+
+
 def _current_item_to_top_weight_error(
     raw_dir: Path,
     top_weights: Mapping[int, Mapping[str, float]],
@@ -339,20 +380,16 @@ def _rounding_monte_carlo(
             month_indices = np.asarray(
                 [period_index[f"{year}M{month:02d}"] for month in range(1, 13)]
             )
-            denominator = np.sum(
-                components[:, :, previous_december_index]
-                * weights[np.newaxis, :],
-                axis=1,
-            )
-            numerators = np.sum(
+            relatives = (
                 components[:, :, month_indices]
-                * weights[np.newaxis, :, np.newaxis],
+                / components[:, :, previous_december_index, np.newaxis]
+            )
+            links = np.sum(
+                relatives * weights[np.newaxis, :, np.newaxis],
                 axis=1,
             )
             reconstructed[:, month_indices] = (
-                previous_link[:, np.newaxis]
-                * numerators
-                / denominator[:, np.newaxis]
+                previous_link[:, np.newaxis] * links
             )
             previous_link = reconstructed[:, month_indices[-1]].copy()
 
@@ -653,6 +690,7 @@ def _write_error_time_pdf(
 def _write_gate_a_outputs(
     monthly: list[dict[str, object]],
     diagnostics: list[dict[str, object]],
+    method_review: list[dict[str, object]],
     rounding: Mapping[str, object],
     time_structure: Mapping[str, object],
 ) -> None:
@@ -685,6 +723,19 @@ def _write_gate_a_outputs(
         ],
     )
     write_csv(
+        ROOT / "results" / "gate_a_method_review.csv",
+        method_review,
+        [
+            "method_id",
+            "status",
+            "official_evidence",
+            "aggregation_formula",
+            "max_absolute_difference_pp",
+            "worst_period",
+            "conclusion",
+        ],
+    )
+    write_csv(
         ROOT / "results" / "gate_a_rounding_monte_carlo.csv",
         [
             {
@@ -712,13 +763,7 @@ def _write_gate_a_outputs(
                 "time_structure_requires_method_review": str(
                     time_structure["requires_method_review"]
                 ).lower(),
-                "next_step": (
-                    "section_2_official_linking_method_review"
-                    if time_structure["requires_method_review"]
-                    or rounding["interpretation"]
-                    != "rounding_sufficient_by_magnitude"
-                    else "section_3_gate_respecification"
-                ),
+                "next_step": "round_3_hierarchical_validation",
             }
         ],
         [
@@ -785,13 +830,8 @@ def _write_gate_a_outputs(
             "time_structure_requires_method_review": time_structure[
                 "requires_method_review"
             ],
-            "diagnostic_next_step": (
-                "section_2_official_linking_method_review"
-                if time_structure["requires_method_review"]
-                or rounding["interpretation"]
-                != "rounding_sufficient_by_magnitude"
-                else "section_3_gate_respecification"
-            ),
+            "official_method_source": "S6_CPI_METHOD pages 2-4",
+            "diagnostic_next_step": "round_3_hierarchical_validation",
             "gate_a_worst_observation": time_structure["worst_observation"],
             "months_after_gate_a_worst": time_structure["months_after_worst"],
             "files": [
@@ -811,6 +851,7 @@ def gate_a(write_outputs: bool = True) -> dict[str, object]:
     """Run the hard official-weight reconstruction gate."""
     gate_sources = {
         "S2_S4_CPI_BASIC_TOTAL",
+        "S6_CPI_METHOD",
         "S7_CPI_BASE_COMPARISON",
         "S8_CPI_WEIGHTS_2024",
         "S9_CPI_WEIGHTS_2023",
@@ -849,6 +890,51 @@ def gate_a(write_outputs: bool = True) -> dict[str, object]:
         end=GATE_A_END,
         threshold=GATE_A_THRESHOLD_PP,
     )
+    legacy_monthly = _comparison_rows(
+        year_over_year(
+            _legacy_ratio_of_weighted_levels(
+                top_prices,
+                top_weights,
+                start_link_period="2017M12",
+                end=GATE_A_END,
+            )
+        ),
+        official_yoy,
+        start=GATE_A_START,
+        end=GATE_A_END,
+        threshold=GATE_A_THRESHOLD_PP,
+    )
+    method_review = []
+    for method_id, status, evidence, formula, rows, conclusion in (
+        (
+            "OFFICIAL_DECEMBER_RELATIVES",
+            "retained",
+            "S6_CPI_METHOD pp.2-4: annual weights; December link; price-relative weighted arithmetic mean",
+            "I[y,m]=I[y-1,12]*sum_i(w[i,y]*I[i,y,m]/I[i,y-1,12])",
+            monthly,
+            "Definition-aligned formula used for the final Gate A rerun.",
+        ),
+        (
+            "RATIO_OF_WEIGHTED_LEVELS",
+            "superseded",
+            "No support in S6 for applying annual published weights as a ratio of two weighted level sums",
+            "I[y,m]=I[y-1,12]*sum_i(w[i,y]*I[i,y,m])/sum_i(w[i,y]*I[i,y-1,12])",
+            legacy_monthly,
+            "Pre-correction implementation retained only as an audit comparator.",
+        ),
+    ):
+        worst = max(rows, key=lambda row: float(row["absolute_difference_pp"]))
+        method_review.append(
+            {
+                "method_id": method_id,
+                "status": status,
+                "official_evidence": evidence,
+                "aggregation_formula": formula,
+                "max_absolute_difference_pp": worst["absolute_difference_pp"],
+                "worst_period": worst["period"],
+                "conclusion": conclusion,
+            }
+        )
     diagnostics = [
         _summary(
             "A1_SEVEN_MAJOR_GROUPS_MONTHLY",
@@ -1055,6 +1141,7 @@ def gate_a(write_outputs: bool = True) -> dict[str, object]:
         _write_gate_a_outputs(
             monthly,
             diagnostics,
+            method_review,
             rounding,
             time_structure,
         )
@@ -1066,6 +1153,7 @@ def gate_a(write_outputs: bool = True) -> dict[str, object]:
         "periods_compared": len(monthly),
         "monthly": monthly,
         "diagnostics": diagnostics,
+        "method_review": method_review,
         "rounding": rounding,
         "time_structure": time_structure,
     }
