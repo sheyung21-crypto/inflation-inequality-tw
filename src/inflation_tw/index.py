@@ -9,6 +9,7 @@ changes its displayed base and never its growth rates.
 
 from __future__ import annotations
 
+from math import exp, log, sqrt
 from statistics import fmean
 from typing import Mapping
 
@@ -129,6 +130,131 @@ def laspeyres_annual_chained(
         )
         output[period] = output[previous] * link
 
+    if display_base_year is not None:
+        base_values = [
+            value
+            for period, value in output.items()
+            if period.startswith(f"{display_base_year}M")
+        ]
+        if len(base_values) != 12:
+            raise ValueError(
+                f"Expected 12 display-base months; found {len(base_values)}"
+            )
+        scale = 100.0 / fmean(base_values)
+        output = {period: value * scale for period, value in output.items()}
+    return output
+
+
+def fisher_annual_chained(
+    category_series: Mapping[str, Mapping[str, float]],
+    weights_by_year: Mapping[int, Mapping[str, float]],
+    *,
+    start: str,
+    end: str,
+    initial_value: float = 100.0,
+    display_base_year: int | None = None,
+) -> dict[str, float]:
+    """Chain monthly Fisher links using adjacent-year HIES shares.
+
+    The Laspeyres half uses the previous calendar year's shares and the
+    Paasche half uses current-year shares.  Their geometric mean is the Fisher
+    link.  Annual shares are the finest public expenditure weights available;
+    no within-year interpolation is introduced.
+    """
+    if start > end:
+        raise ValueError("start must not be after end")
+    for weights in weights_by_year.values():
+        _validate_weights(weights)
+    codes = sorted(next(iter(weights_by_year.values())))
+    common_periods = sorted(
+        set.intersection(*(set(category_series[code]) for code in codes))
+    )
+    periods = [period for period in common_periods if start <= period <= end]
+    if not periods:
+        raise ValueError("No common periods fall within the requested interval")
+    output = {periods[0]: float(initial_value)}
+    for period in periods[1:]:
+        previous = _previous_month(period)
+        if previous not in output:
+            raise ValueError(f"Non-contiguous monthly sequence before {period}")
+        year = int(period[:4])
+        if year not in weights_by_year or year - 1 not in weights_by_year:
+            raise ValueError(f"Fisher requires weights for {year - 1} and {year}")
+        base_weights = weights_by_year[year - 1]
+        current_weights = weights_by_year[year]
+        relatives = {
+            code: float(category_series[code][period])
+            / float(category_series[code][previous])
+            for code in current_weights
+        }
+        if any(value <= 0 for value in relatives.values()):
+            raise ValueError(f"Nonpositive price relative for {period}")
+        laspeyres = sum(
+            base_weights[code] * relatives[code] for code in current_weights
+        )
+        paasche = 1.0 / sum(
+            current_weights[code] / relatives[code] for code in current_weights
+        )
+        output[period] = output[previous] * sqrt(laspeyres * paasche)
+    if display_base_year is not None:
+        base_values = [
+            value
+            for period, value in output.items()
+            if period.startswith(f"{display_base_year}M")
+        ]
+        if len(base_values) != 12:
+            raise ValueError(
+                f"Expected 12 display-base months; found {len(base_values)}"
+            )
+        scale = 100.0 / fmean(base_values)
+        output = {period: value * scale for period, value in output.items()}
+    return output
+
+
+def tornqvist_annual_chained(
+    category_series: Mapping[str, Mapping[str, float]],
+    weights_by_year: Mapping[int, Mapping[str, float]],
+    *,
+    start: str,
+    end: str,
+    initial_value: float = 100.0,
+    display_base_year: int | None = None,
+) -> dict[str, float]:
+    """Chain Törnqvist links with adjacent-year average budget shares."""
+    if start > end:
+        raise ValueError("start must not be after end")
+    for weights in weights_by_year.values():
+        _validate_weights(weights)
+    codes = sorted(next(iter(weights_by_year.values())))
+    if any(set(weights_by_year[year]) != set(codes) for year in weights_by_year):
+        raise ValueError("Annual weight keys differ")
+    common_periods = sorted(
+        set.intersection(*(set(category_series[code]) for code in codes))
+    )
+    periods = [period for period in common_periods if start <= period <= end]
+    if not periods:
+        raise ValueError("No common periods fall within the requested interval")
+    output = {periods[0]: float(initial_value)}
+    for period in periods[1:]:
+        previous = _previous_month(period)
+        if previous not in output:
+            raise ValueError(f"Non-contiguous monthly sequence before {period}")
+        year = int(period[:4])
+        if year not in weights_by_year or year - 1 not in weights_by_year:
+            raise ValueError(f"Törnqvist requires weights for {year - 1} and {year}")
+        log_link = 0.0
+        for code in codes:
+            relative = float(category_series[code][period]) / float(
+                category_series[code][previous]
+            )
+            if relative <= 0:
+                raise ValueError(f"Nonpositive price relative for {period}")
+            average_share = 0.5 * (
+                float(weights_by_year[year - 1][code])
+                + float(weights_by_year[year][code])
+            )
+            log_link += average_share * log(relative)
+        output[period] = output[previous] * exp(log_link)
     if display_base_year is not None:
         base_values = [
             value

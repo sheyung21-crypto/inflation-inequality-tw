@@ -1,0 +1,4 @@
+specification,mean_gap_pp,mean_2024_gap_pp,december_2024_gap_pp,maximum_absolute_gap_pp
+include_imputed_rent,0.0546467252,0.1509650409,0.2390844161,0.4743140501
+exclude_imputed_rent,0.0957457377,0.2024205452,0.2939543143,0.5448942829
+exclude_minus_include,0.0410990125,0.0514555043,0.0548698982,0.1176020953

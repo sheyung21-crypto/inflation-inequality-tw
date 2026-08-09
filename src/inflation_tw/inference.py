@@ -208,6 +208,71 @@ def annual_chained_bootstrap_yoy(
     return periods, yoy, draws
 
 
+def formula_bootstrap_mean_2024(
+    category_series: Mapping[str, Mapping[str, float]],
+    weights_by_year: Mapping[int, Mapping[str, float]],
+    draws: np.ndarray,
+    *,
+    formula: str,
+) -> np.ndarray:
+    """Return 2024 mean YoY bootstrap draws for a specified index formula."""
+    formulas = {
+        "annual_chained_laspeyres",
+        "fixed_base_laspeyres",
+        "fisher",
+        "tornqvist",
+    }
+    if formula not in formulas:
+        raise ValueError(f"Unknown formula: {formula}")
+    years = sorted(weights_by_year)
+    if years != list(range(2017, 2025)):
+        raise ValueError("Formula bootstrap expects weights for 2017--2024")
+    codes = sorted(next(iter(weights_by_year.values())))
+    matrix = np.asarray(
+        [[float(weights_by_year[year][code]) for code in codes] for year in years]
+    )
+    draws = np.asarray(draws, dtype=np.int64)
+    replications = draws.shape[0]
+    if draws.shape != (replications, 8):
+        raise ValueError("Formula-bootstrap draws must have eight annual columns")
+    sampled = {
+        year: matrix[draws[:, year - 2017], :] for year in years
+    }
+    fixed_weights = sampled[2018]
+    links = np.empty((replications, 24), dtype=float)
+    position = 0
+    for year in (2023, 2024):
+        for month in range(1, 13):
+            period = f"{year}M{month:02d}"
+            previous = f"{year - 1}M12" if month == 1 else f"{year}M{month - 1:02d}"
+            relative = np.asarray(
+                [
+                    float(category_series[code][period])
+                    / float(category_series[code][previous])
+                    for code in codes
+                ]
+            )
+            if formula == "annual_chained_laspeyres":
+                link = sampled[year] @ relative
+            elif formula == "fixed_base_laspeyres":
+                link = fixed_weights @ relative
+            elif formula == "fisher":
+                laspeyres = sampled[year - 1] @ relative
+                paasche = 1.0 / np.sum(sampled[year] / relative, axis=1)
+                link = np.sqrt(laspeyres * paasche)
+            else:
+                average_weights = 0.5 * (sampled[year - 1] + sampled[year])
+                link = np.exp(average_weights @ np.log(relative))
+            links[:, position] = link
+            position += 1
+    yoy_2024 = np.empty((replications, 12), dtype=float)
+    for target in range(12, 24):
+        yoy_2024[:, target - 12] = 100.0 * (
+            np.prod(links[:, target - 11 : target + 1], axis=1) - 1.0
+        )
+    return yoy_2024.mean(axis=1)
+
+
 def normal_two_sided_p(estimate: np.ndarray, standard_error: np.ndarray) -> np.ndarray:
     estimate = np.asarray(estimate, dtype=float)
     standard_error = np.asarray(standard_error, dtype=float)

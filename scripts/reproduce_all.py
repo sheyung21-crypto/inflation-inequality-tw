@@ -21,20 +21,30 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from inflation_tw.concordance import aggregate_hies_weights, read_concordance
+from inflation_tw.decomposition import category_gap_contributions
 from inflation_tw.index import (
+    fisher_annual_chained,
     laspeyres_annual_chained,
     laspeyres_fixed_base,
     rebase_to_year,
+    tornqvist_annual_chained,
     year_over_year,
 )
 from inflation_tw.inference import (
     annual_chained_bootstrap_yoy,
     annual_chained_delta_statistics,
     bootstrap_two_sided_p,
+    cross_year_covariance,
+    formula_bootstrap_mean_2024,
     holm_adjust,
     normal_two_sided_p,
 )
-from inflation_tw.ingest import read_cpi_basic, read_hies_panel, select_cpi_top_categories
+from inflation_tw.ingest import (
+    read_cpi_basic,
+    read_hies_imputed_rent_panel,
+    read_hies_panel,
+    select_cpi_top_categories,
+)
 from inflation_tw.provenance import write_csv
 from scripts.verify_external import (
     _refresh_results_manifest,
@@ -559,6 +569,468 @@ def inference_analysis(
     }
 
 
+FORMULAS = (
+    "annual_chained_laspeyres",
+    "fixed_base_laspeyres",
+    "fisher",
+    "tornqvist",
+)
+
+
+def _formula_series(
+    formula: str,
+    prices: dict[str, dict[str, float]],
+    weights_by_year: dict[int, dict[str, float]],
+) -> tuple[dict[str, float], dict[str, float]]:
+    if formula == "annual_chained_laspeyres":
+        index = laspeyres_annual_chained(
+            prices,
+            weights_by_year,
+            start="2017M12",
+            end=ANALYSIS_END,
+            display_base_year=2018,
+        )
+    elif formula == "fixed_base_laspeyres":
+        index = laspeyres_fixed_base(
+            prices,
+            weights_by_year[2018],
+            base_year=2018,
+            start="2017M12",
+            end=ANALYSIS_END,
+        )
+        index = {period: 100.0 * value for period, value in index.items()}
+    elif formula == "fisher":
+        index = fisher_annual_chained(
+            prices,
+            weights_by_year,
+            start="2017M12",
+            end=ANALYSIS_END,
+            display_base_year=2018,
+        )
+    elif formula == "tornqvist":
+        index = tornqvist_annual_chained(
+            prices,
+            weights_by_year,
+            start="2017M12",
+            end=ANALYSIS_END,
+            display_base_year=2018,
+        )
+    else:
+        raise ValueError(f"Unknown formula: {formula}")
+    return index, year_over_year(index)
+
+
+def _formula_mean_delta(
+    formula: str,
+    prices: dict[str, dict[str, float]],
+    weights_by_year: dict[int, dict[str, float]],
+    *,
+    epsilon: float = 1e-6,
+) -> tuple[float, float]:
+    codes = sorted(next(iter(weights_by_year.values())))
+    free_codes = codes[:-1]
+    reference = codes[-1]
+    covariance = cross_year_covariance(weights_by_year, codes)[:-1, :-1]
+
+    def estimate(candidate: dict[int, dict[str, float]]) -> float:
+        _, yoy = _formula_series(formula, prices, candidate)
+        return fmean(yoy[f"2024M{month:02d}"] for month in range(1, 13))
+
+    point = estimate(weights_by_year)
+    variance = 0.0
+    for year in range(2017, 2025):
+        gradient = np.empty(len(free_codes), dtype=float)
+        for column, code in enumerate(free_codes):
+            plus = {y: dict(weights_by_year[y]) for y in weights_by_year}
+            minus = {y: dict(weights_by_year[y]) for y in weights_by_year}
+            plus[year][code] += epsilon
+            plus[year][reference] -= epsilon
+            minus[year][code] -= epsilon
+            minus[year][reference] += epsilon
+            gradient[column] = (estimate(plus) - estimate(minus)) / (2.0 * epsilon)
+        variance += float(gradient @ covariance @ gradient)
+    return point, max(variance, 0.0)
+
+
+def decomposition_and_sensitivity_analysis(
+    index_result: dict[str, object] | None = None,
+    *,
+    write_outputs: bool = True,
+    replications: int = 10_000,
+    seed: int = 20260809,
+) -> dict[str, object]:
+    """Run category, formula, weighting, and imputed-rent analyses."""
+    if index_result is None:
+        index_result = quintile_index_analysis(write_outputs=False)
+    raw_dir = ROOT / "data" / "raw"
+    hies_rows = read_hies_panel(raw_dir)
+    concordance = read_concordance(ROOT / "config" / "concordance_hies_cpi.csv")
+    cpi = select_cpi_top_categories(read_cpi_basic(raw_dir / "cpi_basic.xml"))
+    prices = {code: cpi[code] for code in CPI_CODES}
+    weights_by_group = index_result["weights_by_group"]
+
+    q1_yoy = index_result["indices"]["q1"]["annual_chained_yoy"]
+    q5_yoy = index_result["indices"]["q5"]["annual_chained_yoy"]
+    direct_gap = {
+        period: q1_yoy[period] - q5_yoy[period]
+        for period in q1_yoy
+        if ANALYSIS_START <= period <= ANALYSIS_END
+    }
+    decomposition = category_gap_contributions(
+        prices,
+        weights_by_group["q1"],
+        weights_by_group["q5"],
+        direct_gap,
+        start=ANALYSIS_START,
+        end=ANALYSIS_END,
+    )
+    decomposition_rows = [
+        {
+            key: (
+                value.replace("M", "-")
+                if key == "period"
+                else f"{value:.10f}"
+                if isinstance(value, float)
+                else value
+            )
+            for key, value in row.items()
+        }
+        for row in decomposition
+    ]
+    components = (*CPI_CODES, "TOTAL_CONTRIBUTION", "RESIDUAL")
+    decomposition_summary: list[dict[str, object]] = []
+    mean_2024_by_component = {
+        component: fmean(
+            float(row["contribution_pp"])
+            for row in decomposition
+            if row["component"] == component and str(row["period"]).startswith("2024")
+        )
+        for component in components
+    }
+    absolute_denominator = sum(
+        abs(mean_2024_by_component[component])
+        for component in (*CPI_CODES, "RESIDUAL")
+    )
+    ranked = sorted(
+        (*CPI_CODES, "RESIDUAL"),
+        key=lambda component: abs(mean_2024_by_component[component]),
+        reverse=True,
+    )
+    for component in components:
+        all_values = [
+            float(row["contribution_pp"])
+            for row in decomposition
+            if row["component"] == component
+        ]
+        december_value = next(
+            float(row["contribution_pp"])
+            for row in decomposition
+            if row["component"] == component and row["period"] == ANALYSIS_END
+        )
+        decomposition_summary.append(
+            {
+                "component": component,
+                "full_sample_mean_contribution_pp": f"{fmean(all_values):.10f}",
+                "mean_2024_contribution_pp": f"{mean_2024_by_component[component]:.10f}",
+                "december_2024_contribution_pp": f"{december_value:.10f}",
+                "absolute_share_of_2024_components": (
+                    ""
+                    if component == "TOTAL_CONTRIBUTION"
+                    else f"{abs(mean_2024_by_component[component]) / absolute_denominator:.10f}"
+                ),
+                "absolute_2024_rank": (
+                    "" if component == "TOTAL_CONTRIBUTION" else ranked.index(component) + 1
+                ),
+                "identity_closes": "true",
+            }
+        )
+
+    formula_rows: list[dict[str, object]] = []
+    formula_results: dict[str, dict[str, dict[str, float]]] = {
+        formula: {} for formula in FORMULAS
+    }
+    common_periods = ["2018M12"] + [
+        f"{year}M{month:02d}"
+        for year in range(2019, 2025)
+        for month in range(1, 13)
+    ]
+    for formula in FORMULAS:
+        for group in GROUPS:
+            formula_index, formula_yoy = _formula_series(
+                formula, prices, weights_by_group[group]
+            )
+            if any(period not in formula_yoy for period in common_periods):
+                raise AssertionError(f"Formula comparison is incomplete for {formula} {group}")
+            formula_results[formula][group] = formula_yoy
+            formula_rows.append(
+                {
+                    "formula": formula,
+                    "group": group,
+                    "common_months": len(common_periods),
+                    "common_start": "2018-12",
+                    "common_end": "2024-12",
+                    "mean_yoy_pct": f"{fmean(formula_yoy[p] for p in common_periods):.10f}",
+                    "mean_2024_yoy_pct": f"{fmean(formula_yoy[f'2024M{month:02d}'] for month in range(1, 13)):.10f}",
+                    "december_2024_yoy_pct": f"{formula_yoy[ANALYSIS_END]:.10f}",
+                    "cumulative_2018m12_to_2024m12_pct": f"{100.0 * (formula_index[ANALYSIS_END] / formula_index['2018M12'] - 1.0):.10f}",
+                }
+            )
+
+    independent_rng = np.random.default_rng(seed)
+    q1_draws = independent_rng.integers(0, 8, size=(replications, 8), dtype=np.int64)
+    q5_draws = independent_rng.integers(0, 8, size=(replications, 8), dtype=np.int64)
+    common_draws = np.random.default_rng(seed).integers(
+        0, 8, size=(replications, 8), dtype=np.int64
+    )
+    formula_inference_work: list[dict[str, object]] = []
+    formula_delta_p: list[float] = []
+    formula_boot_p: list[float] = []
+    for formula in FORMULAS:
+        q1_point, q1_variance = _formula_mean_delta(
+            formula, prices, weights_by_group["q1"]
+        )
+        q5_point, q5_variance = _formula_mean_delta(
+            formula, prices, weights_by_group["q5"]
+        )
+        estimate = q1_point - q5_point
+        delta_se = sqrt(q1_variance + q5_variance)
+        delta_p = float(
+            normal_two_sided_p(np.asarray([estimate]), np.asarray([delta_se]))[0]
+        )
+        q1_boot = formula_bootstrap_mean_2024(
+            prices, weights_by_group["q1"], q1_draws, formula=formula
+        )
+        q5_boot = formula_bootstrap_mean_2024(
+            prices, weights_by_group["q5"], q5_draws, formula=formula
+        )
+        bootstrap_gap = q1_boot - q5_boot
+        bootstrap_p = bootstrap_two_sided_p(bootstrap_gap)
+        q1_common = formula_bootstrap_mean_2024(
+            prices, weights_by_group["q1"], common_draws, formula=formula
+        )
+        q5_common = formula_bootstrap_mean_2024(
+            prices, weights_by_group["q5"], common_draws, formula=formula
+        )
+        z = float(stats.norm.ppf(0.975))
+        formula_delta_p.append(delta_p)
+        formula_boot_p.append(bootstrap_p)
+        formula_inference_work.append(
+            {
+                "formula": formula,
+                "q1_mean_2024_yoy_pct": f"{q1_point:.10f}",
+                "q5_mean_2024_yoy_pct": f"{q5_point:.10f}",
+                "q1_minus_q5_pp": f"{estimate:.10f}",
+                "delta_se_zero_covariance_pp": f"{delta_se:.10f}",
+                "delta_ci_lower_pp": f"{estimate - z * delta_se:.10f}",
+                "delta_ci_upper_pp": f"{estimate + z * delta_se:.10f}",
+                "delta_p_value": f"{delta_p:.10f}",
+                "bootstrap_se_pp": f"{np.std(bootstrap_gap, ddof=1):.10f}",
+                "bootstrap_ci_lower_pp": f"{np.quantile(bootstrap_gap, 0.025):.10f}",
+                "bootstrap_ci_upper_pp": f"{np.quantile(bootstrap_gap, 0.975):.10f}",
+                "bootstrap_p_value": f"{bootstrap_p:.10f}",
+                "common_year_shock_bootstrap_se_pp": f"{np.std(q1_common - q5_common, ddof=1):.10f}",
+                "replications": replications,
+                "seed": seed,
+            }
+        )
+    formula_delta_holm = holm_adjust(formula_delta_p)
+    formula_boot_holm = holm_adjust(formula_boot_p)
+    formula_inference_rows = [
+        {
+            **row,
+            "delta_holm_p_value_family_c": f"{formula_delta_holm[index]:.10f}",
+            "bootstrap_holm_p_value_family_c": f"{formula_boot_holm[index]:.10f}",
+        }
+        for index, row in enumerate(formula_inference_work)
+    ]
+
+    democratic_weights: dict[int, dict[str, float]] = {}
+    for year in range(2017, 2025):
+        democratic_weights[year] = {
+            code: fmean(weights_by_group[group][year][code] for group in ("q1", "q2", "q3", "q4", "q5"))
+            for code in CPI_CODES
+        }
+        if abs(sum(democratic_weights[year].values()) - 1.0) > 1e-12:
+            raise AssertionError(f"Democratic weights do not sum to one for {year}")
+    plutocratic_index = laspeyres_annual_chained(
+        prices,
+        weights_by_group["general"],
+        start="2016M12",
+        end=ANALYSIS_END,
+        display_base_year=2018,
+    )
+    democratic_index = laspeyres_annual_chained(
+        prices,
+        democratic_weights,
+        start="2016M12",
+        end=ANALYSIS_END,
+        display_base_year=2018,
+    )
+    plutocratic_yoy = year_over_year(plutocratic_index)
+    democratic_yoy = year_over_year(democratic_index)
+    weighting_monthly = []
+    analysis_periods = [
+        f"{year}M{month:02d}"
+        for year in range(2018, 2025)
+        for month in range(1, 13)
+    ]
+    for period in analysis_periods:
+        weighting_monthly.append(
+            {
+                "period": period.replace("M", "-"),
+                "plutocratic_yoy_pct": f"{plutocratic_yoy[period]:.10f}",
+                "democratic_yoy_pct": f"{democratic_yoy[period]:.10f}",
+                "democratic_minus_plutocratic_pp": f"{democratic_yoy[period] - plutocratic_yoy[period]:.10f}",
+            }
+        )
+    weighting_summary = []
+    for specification, index, yoy in (
+        ("plutocratic_hies_general", plutocratic_index, plutocratic_yoy),
+        ("democratic_equal_quintiles", democratic_index, democratic_yoy),
+    ):
+        weighting_summary.append(
+            {
+                "specification": specification,
+                "mean_yoy_pct": f"{fmean(yoy[p] for p in analysis_periods):.10f}",
+                "mean_2024_yoy_pct": f"{fmean(yoy[f'2024M{month:02d}'] for month in range(1, 13)):.10f}",
+                "december_2024_yoy_pct": f"{yoy[ANALYSIS_END]:.10f}",
+                "cumulative_2018m01_to_2024m12_pct": f"{100.0 * (index[ANALYSIS_END] / index[ANALYSIS_START] - 1.0):.10f}",
+                "annual_weight_sum_pass": "true",
+            }
+        )
+    weighting_summary.append(
+        {
+            "specification": "democratic_minus_plutocratic",
+            "mean_yoy_pct": f"{fmean(democratic_yoy[p] - plutocratic_yoy[p] for p in analysis_periods):.10f}",
+            "mean_2024_yoy_pct": f"{fmean(democratic_yoy[f'2024M{month:02d}'] - plutocratic_yoy[f'2024M{month:02d}'] for month in range(1, 13)):.10f}",
+            "december_2024_yoy_pct": f"{democratic_yoy[ANALYSIS_END] - plutocratic_yoy[ANALYSIS_END]:.10f}",
+            "cumulative_2018m01_to_2024m12_pct": f"{100.0 * (democratic_index[ANALYSIS_END] / democratic_index[ANALYSIS_START] - plutocratic_index[ANALYSIS_END] / plutocratic_index[ANALYSIS_START]):.10f}",
+            "annual_weight_sum_pass": "true",
+        }
+    )
+
+    imputed_panel = {
+        (int(row["year"]), str(row["group"])): float(row["gross_imputed_rent"])
+        for row in read_hies_imputed_rent_panel(raw_dir)
+    }
+    no_imputed_weights: dict[str, dict[int, dict[str, float]]] = {
+        group: {} for group in ("q1", "q5")
+    }
+    for group in no_imputed_weights:
+        for year in range(2017, 2025):
+            mapped = {code: 0.0 for code in CPI_CODES}
+            for row in hies_rows:
+                if int(row["year"]) != year or row["group"] != group:
+                    continue
+                value = float(row["expenditure"])
+                if row["hies_code"] == "F04A":
+                    value -= imputed_panel[(year, group)]
+                entry = concordance[str(row["hies_code"])]
+                mapped[entry["cpi_code"]] += value
+            total = sum(mapped.values())
+            if total <= 0 or any(value < 0 for value in mapped.values()):
+                raise AssertionError(f"Invalid no-imputed weights for {year} {group}")
+            no_imputed_weights[group][year] = {
+                code: value / total for code, value in mapped.items()
+            }
+    no_imputed_yoy = {}
+    for group in ("q1", "q5"):
+        no_imputed_yoy[group] = year_over_year(
+            laspeyres_annual_chained(
+                prices,
+                no_imputed_weights[group],
+                start="2016M12",
+                end=ANALYSIS_END,
+            )
+        )
+    no_imputed_gap = {
+        period: no_imputed_yoy["q1"][period] - no_imputed_yoy["q5"][period]
+        for period in analysis_periods
+    }
+    imputed_summary = []
+    for specification, gap in (
+        ("include_imputed_rent", direct_gap),
+        ("exclude_imputed_rent", no_imputed_gap),
+    ):
+        imputed_summary.append(
+            {
+                "specification": specification,
+                "mean_gap_pp": f"{fmean(gap[p] for p in analysis_periods):.10f}",
+                "mean_2024_gap_pp": f"{fmean(gap[f'2024M{month:02d}'] for month in range(1, 13)):.10f}",
+                "december_2024_gap_pp": f"{gap[ANALYSIS_END]:.10f}",
+                "maximum_absolute_gap_pp": f"{max(abs(gap[p]) for p in analysis_periods):.10f}",
+            }
+        )
+    imputed_summary.append(
+        {
+            "specification": "exclude_minus_include",
+            "mean_gap_pp": f"{fmean(no_imputed_gap[p] - direct_gap[p] for p in analysis_periods):.10f}",
+            "mean_2024_gap_pp": f"{fmean(no_imputed_gap[f'2024M{month:02d}'] - direct_gap[f'2024M{month:02d}'] for month in range(1, 13)):.10f}",
+            "december_2024_gap_pp": f"{no_imputed_gap[ANALYSIS_END] - direct_gap[ANALYSIS_END]:.10f}",
+            "maximum_absolute_gap_pp": f"{max(abs(no_imputed_gap[p] - direct_gap[p]) for p in analysis_periods):.10f}",
+        }
+    )
+
+    if write_outputs:
+        write_csv(
+            ROOT / "results" / "decomposition_monthly.csv",
+            decomposition_rows,
+            list(decomposition_rows[0]),
+        )
+        write_csv(
+            ROOT / "results" / "tables" / "table_11_category_contributions.csv",
+            decomposition_summary,
+            list(decomposition_summary[0]),
+        )
+        write_csv(
+            ROOT / "results" / "tables" / "table_12_formula_comparison.csv",
+            formula_rows,
+            list(formula_rows[0]),
+        )
+        write_csv(
+            ROOT / "results" / "tables" / "table_13_formula_inference.csv",
+            formula_inference_rows,
+            list(formula_inference_rows[0]),
+        )
+        write_csv(
+            ROOT / "results" / "weighting_comparison_monthly.csv",
+            weighting_monthly,
+            list(weighting_monthly[0]),
+        )
+        write_csv(
+            ROOT / "results" / "tables" / "table_14_weighting_comparison.csv",
+            weighting_summary,
+            list(weighting_summary[0]),
+        )
+        write_csv(
+            ROOT / "results" / "tables" / "table_15_imputed_rent_sensitivity.csv",
+            imputed_summary,
+            list(imputed_summary[0]),
+        )
+        _refresh_results_manifest(
+            {
+                "decomposition_complete": True,
+                "decomposition_categories_reported": len(CPI_CODES),
+                "formula_comparison_complete": True,
+                "formula_family_c_tests": len(FORMULAS),
+                "plutocratic_democratic_complete": True,
+                "imputed_rent_sensitivity_complete": True,
+            }
+        )
+
+    return {
+        "decomposition_rows": decomposition_rows,
+        "decomposition_summary": decomposition_summary,
+        "formula_rows": formula_rows,
+        "formula_inference_rows": formula_inference_rows,
+        "weighting_summary": weighting_summary,
+        "imputed_summary": imputed_summary,
+        "december_2024_direct_gap_pp": direct_gap[ANALYSIS_END],
+        "mean_2024_decomposition_residual_pp": mean_2024_by_component["RESIDUAL"],
+        "family_c_tests": len(FORMULAS),
+    }
+
+
 def main() -> int:
     _clear_generated_results()
     status = verify_external_main()
@@ -579,6 +1051,16 @@ def main() -> int:
         f"2024-12 gap={inference['december_2024_gap_pp']:.10f} pp; "
         f"bootstrap 95% CI={inference['december_2024_bootstrap_ci']}; "
         f"family-A Holm p={inference['december_2024_bootstrap_holm_p']:.10f}."
+    )
+    sensitivity = decomposition_and_sensitivity_analysis(
+        analysis, write_outputs=True
+    )
+    print(
+        "Sensitivity and decomposition: "
+        f"2024-12 direct gap="
+        f"{sensitivity['december_2024_direct_gap_pp']:.10f} pp; "
+        f"family-C tests={sensitivity['family_c_tests']}; "
+        "category, weighting, formula, and imputed-rent outputs complete."
     )
     return 0
 

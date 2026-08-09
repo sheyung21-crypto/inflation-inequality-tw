@@ -1,0 +1,4 @@
+specification,mean_yoy_pct,mean_2024_yoy_pct,december_2024_yoy_pct,cumulative_2018m01_to_2024m12_pct,annual_weight_sum_pass
+plutocratic_hies_general,1.7339248388,2.5026115798,2.4127998990,13.1985856244,true
+democratic_equal_quintiles,1.7416900021,2.5244358828,2.4476713065,13.2885647786,true
+democratic_minus_plutocratic,0.0077651633,0.0218243029,0.0348714076,0.0899791542,true

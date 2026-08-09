@@ -1,9 +1,11 @@
 import pytest
 
 from inflation_tw.index import (
+    fisher_annual_chained,
     laspeyres_annual_chained,
     laspeyres_annual_point_linked,
     laspeyres_fixed_base,
+    tornqvist_annual_chained,
     year_over_year,
 )
 
@@ -54,3 +56,36 @@ def test_official_point_link_averages_relatives_to_previous_december() -> None:
         end="2019M01",
     )
     assert index["2019M01"] == pytest.approx(105.0)
+
+
+def test_fisher_link_is_geometric_mean_of_arithmetic_and_harmonic_links() -> None:
+    prices = {
+        "a": {"2018M12": 100.0, "2019M01": 110.0},
+        "b": {"2018M12": 100.0, "2019M01": 120.0},
+    }
+    weights = {
+        2018: {"a": 0.50, "b": 0.50},
+        2019: {"a": 0.25, "b": 0.75},
+    }
+    index = fisher_annual_chained(
+        prices, weights, start="2018M12", end="2019M01"
+    )
+    laspeyres = 0.50 * 1.1 + 0.50 * 1.2
+    paasche = 1.0 / (0.25 / 1.1 + 0.75 / 1.2)
+    assert index["2019M01"] == pytest.approx(100.0 * (laspeyres * paasche) ** 0.5)
+
+
+def test_tornqvist_uses_adjacent_year_average_shares() -> None:
+    prices = {
+        "a": {"2018M12": 100.0, "2019M01": 110.0},
+        "b": {"2018M12": 100.0, "2019M01": 120.0},
+    }
+    weights = {
+        2018: {"a": 0.4, "b": 0.6},
+        2019: {"a": 0.2, "b": 0.8},
+    }
+    index = tornqvist_annual_chained(
+        prices, weights, start="2018M12", end="2019M01"
+    )
+    expected = 100.0 * (1.1 ** 0.3) * (1.2 ** 0.7)
+    assert index["2019M01"] == pytest.approx(expected)
