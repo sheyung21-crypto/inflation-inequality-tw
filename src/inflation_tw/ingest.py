@@ -29,7 +29,119 @@ HIES_LABELS = {
     "F11": "Restaurants and hotels / accommodation services",
     "F12": "Miscellaneous / insurance and financial services",
     "F13": "Miscellaneous goods and services",
+    "F04A": "Rent and residential services",
+    "F04B": "Water, electricity, gas and other fuels",
+    "F07A": "Purchase of vehicles",
+    "F07B": "Operation of personal transport equipment",
+    "F07C": "Passenger and goods transport services",
+    "F07D": "Insurance of vehicles",
+    "F09A": "Package holidays",
+    "F09B": "Recreation and culture component 2",
+    "F09C": "Recreation and culture component 3",
+    "F09D": "Recreation and culture component 4",
 }
+
+HIES_PUBLIC_CHILDREN = {
+    4: ("F04A", "F04B"),
+    7: ("F07A", "F07B", "F07C", "F07D"),
+    9: ("F09A", "F09B", "F09C", "F09D"),
+}
+
+
+def hies_public_leaf_codes(year: int) -> tuple[str, ...]:
+    """Return the 19 mutually exclusive cells published in HIES Table 6.
+
+    The 2024 COICOP revision moved vehicle insurance out of transport and added
+    a thirteenth top-level category.  The union therefore contains 20 codes,
+    while every annual cross-section contains exactly 19 published cells.
+    """
+    transport_children = HIES_PUBLIC_CHILDREN[7]
+    if year >= 2024:
+        transport_children = transport_children[:-1]
+    codes = (
+        "F01",
+        "F02",
+        "F03",
+        *HIES_PUBLIC_CHILDREN[4],
+        "F05",
+        "F06",
+        *transport_children,
+        "F08",
+        *HIES_PUBLIC_CHILDREN[9],
+        "F10",
+        "F11",
+        "F12",
+    )
+    if year >= 2024:
+        codes = (*codes, "F13")
+    if len(codes) != 19 or len(set(codes)) != 19:
+        raise AssertionError(f"Unexpected public HIES leaf structure for {year}")
+    return codes
+
+
+def _hies_parent_code(code: str) -> str:
+    return code[:3] if len(code) == 4 else code
+
+
+def _validate_hies_leaf_values(
+    leaf_values: Mapping[str, tuple[float, ...]],
+    parent_values: Mapping[str, tuple[float, ...]],
+    consumption_totals: tuple[float, ...],
+    *,
+    year: int,
+    rounding_tolerance: float,
+) -> None:
+    expected = hies_public_leaf_codes(year)
+    if set(leaf_values) != set(expected):
+        raise ValueError(
+            f"HIES public-cell parse mismatch for {year}: "
+            f"parsed={sorted(leaf_values)}, expected={sorted(expected)}"
+        )
+    if any(len(values) != len(HIES_COLUMNS) for values in leaf_values.values()):
+        raise ValueError(f"HIES group-count mismatch for {year}")
+
+    for parent_number, child_codes in HIES_PUBLIC_CHILDREN.items():
+        active_children = child_codes
+        if year >= 2024 and parent_number == 7:
+            active_children = child_codes[:-1]
+        parent_code = f"F{parent_number:02d}"
+        for column in range(len(HIES_COLUMNS)):
+            child_total = sum(leaf_values[code][column] for code in active_children)
+            difference = abs(child_total - parent_values[parent_code][column])
+            if difference > rounding_tolerance:
+                raise ValueError(
+                    f"HIES child cells do not recover {parent_code} for {year} "
+                    f"{HIES_COLUMNS[column]}: difference={difference}"
+                )
+
+    for column, group in enumerate(HIES_COLUMNS):
+        leaf_total = sum(values[column] for values in leaf_values.values())
+        difference = abs(leaf_total - consumption_totals[column])
+        if difference > rounding_tolerance:
+            raise ValueError(
+                f"HIES public cells do not recover consumption total for "
+                f"{year} {group}: difference={difference}"
+            )
+
+
+def _hies_rows_from_values(
+    values: Mapping[str, tuple[float, ...]], year: int
+) -> list[dict[str, object]]:
+    rows: list[dict[str, object]] = []
+    for code in hies_public_leaf_codes(year):
+        for group, value in zip(HIES_COLUMNS, values[code]):
+            rows.append(
+                {
+                    "year": year,
+                    "hies_code": code,
+                    "hies_parent_code": _hies_parent_code(code),
+                    "hies_label_en": HIES_LABELS[code],
+                    "classification_level": "public_19_cell",
+                    "group": group,
+                    "expenditure": value,
+                }
+            )
+    return rows
 
 
 def _as_float(value: object) -> float:
@@ -39,40 +151,57 @@ def _as_float(value: object) -> float:
 
 
 def read_hies_xls(path: Path, year: int) -> list[dict[str, object]]:
-    """Read top-level consumption categories from an official 2017--2021 XLS."""
+    """Read the 19 mutually exclusive public cells from a 2017--2021 XLS."""
     try:
         import xlrd
     except ImportError as exc:  # pragma: no cover - dependency guard
         raise RuntimeError("xlrd is required to parse the official XLS files") from exc
 
     sheet = xlrd.open_workbook(str(path)).sheet_by_index(1)
-    row_by_code = {
+    leaf_row_by_code = {
         "F01": 10,
         "F02": 11,
         "F03": 12,
-        "F04": 13,
+        "F04A": 14,
+        "F04B": 15,
         "F05": 16,
         "F06": 17,
-        "F07": 18,
+        "F07A": 19,
+        "F07B": 20,
+        "F07C": 21,
+        "F07D": 22,
         "F08": 23,
-        "F09": 24,
+        "F09A": 25,
+        "F09B": 26,
+        "F09C": 27,
+        "F09D": 28,
         "F10": 29,
         "F11": 30,
         "F12": 31,
     }
-    rows: list[dict[str, object]] = []
-    for code, row_index in row_by_code.items():
-        for offset, group in enumerate(HIES_COLUMNS, start=1):
-            rows.append(
-                {
-                    "year": year,
-                    "hies_code": code,
-                    "hies_label_en": HIES_LABELS[code],
-                    "group": group,
-                    "expenditure": _as_float(sheet.cell_value(row_index, offset)),
-                }
-            )
-    return rows
+    parent_row_by_code = {"F04": 13, "F07": 18, "F09": 24}
+
+    def read_values(row_index: int) -> tuple[float, ...]:
+        return tuple(
+            _as_float(sheet.cell_value(row_index, offset))
+            for offset in range(1, len(HIES_COLUMNS) + 1)
+        )
+
+    leaf_values = {
+        code: read_values(row_index) for code, row_index in leaf_row_by_code.items()
+    }
+    parent_values = {
+        code: read_values(row_index) for code, row_index in parent_row_by_code.items()
+    }
+    consumption_totals = read_values(9)
+    _validate_hies_leaf_values(
+        leaf_values,
+        parent_values,
+        consumption_totals,
+        year=year,
+        rounding_tolerance=1e-4,
+    )
+    return _hies_rows_from_values(leaf_values, year)
 
 
 _LOW_CATEGORY = re.compile(
@@ -81,6 +210,13 @@ _LOW_CATEGORY = re.compile(
 _HIGH_CATEGORY = re.compile(
     r"^\s*([\d,]+)\s+([\d,]+)\s+([\d,]+)\s+\d{1,2}\."
 )
+_LOW_SUBCATEGORY = re.compile(
+    r"^\s*\((\d)\)[^\n]*?\s([\d,]+)\s+([\d,]+)\s+([\d,]+)\s*$"
+)
+_HIGH_SUBCATEGORY = re.compile(
+    r"^\s*([\d,]+)\s+([\d,]+)\s+([\d,]+)\s+\s*\((\d)\)"
+)
+_TRIPLE_VALUES = re.compile(r"([\d,]+)\s+([\d,]+)\s+([\d,]+)")
 
 
 def _find_hies_pdf_pages(path: Path) -> tuple[str, str]:
@@ -108,17 +244,30 @@ def _find_hies_pdf_pages(path: Path) -> tuple[str, str]:
 
 
 def read_hies_pdf(path: Path, year: int) -> list[dict[str, object]]:
-    """Read top-level consumption categories from an official 2022--2024 PDF."""
+    """Read the 19 mutually exclusive public cells from a 2022--2024 PDF."""
     low_text, high_text = _find_hies_pdf_pages(path)
     low: dict[int, tuple[float, float, float]] = {}
     high: dict[int, tuple[float, float, float]] = {}
+    low_children: dict[int, dict[int, tuple[float, float, float]]] = {}
+    high_children: dict[int, dict[int, tuple[float, float, float]]] = {}
 
+    current_parent: int | None = None
     for line in low_text.splitlines():
         match = _LOW_CATEGORY.match(line)
         if match:
             code = int(match.group(1))
             if 1 <= code <= 13:
                 low[code] = tuple(_as_float(x) for x in match.groups()[1:])
+                current_parent = code
+                continue
+        child_match = _LOW_SUBCATEGORY.match(line)
+        if child_match and current_parent in HIES_PUBLIC_CHILDREN:
+            child_number = int(child_match.group(1))
+            low_children.setdefault(current_parent, {})[child_number] = tuple(
+                _as_float(x) for x in child_match.groups()[1:]
+            )
+
+    current_parent = None
     for line in high_text.splitlines():
         match = _HIGH_CATEGORY.match(line)
         if match:
@@ -127,6 +276,14 @@ def read_hies_pdf(path: Path, year: int) -> list[dict[str, object]]:
                 code = int(code_match.group(1))
                 if 1 <= code <= 13:
                     high[code] = tuple(_as_float(x) for x in match.groups())
+                    current_parent = code
+                    continue
+        child_match = _HIGH_SUBCATEGORY.match(line)
+        if child_match and current_parent in HIES_PUBLIC_CHILDREN:
+            child_number = int(child_match.group(4))
+            high_children.setdefault(current_parent, {})[child_number] = tuple(
+                _as_float(x) for x in child_match.groups()[:3]
+            )
 
     expected = set(range(1, 14 if year >= 2024 else 13))
     if set(low) != expected or set(high) != expected:
@@ -135,21 +292,62 @@ def read_hies_pdf(path: Path, year: int) -> list[dict[str, object]]:
             f"low={sorted(low)}, high={sorted(high)}, expected={sorted(expected)}"
         )
 
-    rows: list[dict[str, object]] = []
+    expected_child_counts = {4: 2, 7: 3 if year >= 2024 else 4, 9: 4}
+    for parent, count in expected_child_counts.items():
+        expected_numbers = set(range(1, count + 1))
+        if (
+            set(low_children.get(parent, {})) != expected_numbers
+            or set(high_children.get(parent, {})) != expected_numbers
+        ):
+            raise ValueError(
+                f"HIES child-cell parse mismatch for {year} parent {parent}: "
+                f"low={sorted(low_children.get(parent, {}))}, "
+                f"high={sorted(high_children.get(parent, {}))}, "
+                f"expected={sorted(expected_numbers)}"
+            )
+
+    leaf_values: dict[str, tuple[float, ...]] = {}
+    parent_values: dict[str, tuple[float, ...]] = {}
     for number in sorted(expected):
         code = f"F{number:02d}"
         values = (*low[number], *high[number])
-        for group, value in zip(HIES_COLUMNS, values):
-            rows.append(
-                {
-                    "year": year,
-                    "hies_code": code,
-                    "hies_label_en": HIES_LABELS[code],
-                    "group": group,
-                    "expenditure": value,
-                }
-            )
-    return rows
+        if number in HIES_PUBLIC_CHILDREN:
+            parent_values[code] = values
+            child_codes = HIES_PUBLIC_CHILDREN[number]
+            if year >= 2024 and number == 7:
+                child_codes = child_codes[:-1]
+            for child_number, child_code in enumerate(child_codes, start=1):
+                leaf_values[child_code] = (
+                    *low_children[number][child_number],
+                    *high_children[number][child_number],
+                )
+        else:
+            leaf_values[code] = values
+
+    low_total_line = next(
+        line
+        for previous, line in zip(low_text.splitlines(), low_text.splitlines()[1:])
+        if "General average" in previous
+    )
+    low_total_match = _TRIPLE_VALUES.search(low_total_line)
+    high_total_line = next(
+        line for line in high_text.splitlines() if "Consumption expenditures" in line
+    )
+    high_total_match = _TRIPLE_VALUES.search(high_total_line)
+    if low_total_match is None or high_total_match is None:
+        raise ValueError(f"Could not parse HIES consumption totals for {year}")
+    consumption_totals = tuple(
+        _as_float(value)
+        for value in (*low_total_match.groups(), *high_total_match.groups())
+    )
+    _validate_hies_leaf_values(
+        leaf_values,
+        parent_values,
+        consumption_totals,
+        year=year,
+        rounding_tolerance=10.0,
+    )
+    return _hies_rows_from_values(leaf_values, year)
 
 
 def read_hies_panel(raw_dir: Path) -> list[dict[str, object]]:

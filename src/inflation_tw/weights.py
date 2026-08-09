@@ -29,23 +29,37 @@ def normalize(weights: Mapping[str, float]) -> dict[str, float]:
 def refined_2018_weights(
     hies_category_expenditure: Mapping[str, float],
 ) -> dict[str, float]:
-    """Diagnostic allocation for three HIES categories that cross CPI groups.
+    """Diagnostic allocation for HIES categories that cross CPI groups.
 
     The split ratios are the official 110-base CPI weights printed in the
     official old/new-base comparison: alcohol 0.649, tobacco/betel 2.168,
-    restaurant meals 9.825, and hotel accommodation 0.880.  Vehicle insurance
-    cannot be separated from the top-level parser, so this diagnostic remains
-    conservative and is not a replacement for the preregistered main map.
+    restaurant meals 9.825, and hotel accommodation 0.880.  The public
+    19-cell parser identifies vehicle insurance directly for 2017--2023.
     """
     exp = {key: float(value) for key, value in hies_category_expenditure.items()}
+
+    def total(*codes: str) -> float:
+        return sum(exp.get(code, 0.0) for code in codes)
+
+    if "F04A" in exp:
+        housing = total("F04A", "F04B")
+        transport = total("F07A", "F07B", "F07C")
+        vehicle_insurance = total("F07D")
+        recreation = total("F09A", "F09B", "F09C", "F09D")
+    else:
+        housing = exp["F04"]
+        transport = exp["F07"]
+        vehicle_insurance = 0.0
+        recreation = exp["F09"]
+
     output = {
         "CPI01": exp["F01"],
         "CPI02": exp["F03"],
-        "CPI03": exp["F04"] + exp["F05"],
-        "CPI04": exp["F07"] + exp["F08"],
+        "CPI03": housing + exp["F05"],
+        "CPI04": transport + exp["F08"],
         "CPI05": exp["F06"],
-        "CPI06": exp["F09"] + exp["F10"],
-        "CPI07": exp["F12"],
+        "CPI06": recreation + exp["F10"],
+        "CPI07": exp["F12"] + vehicle_insurance,
     }
     if "F13" in exp:
         output["CPI07"] += exp["F13"]

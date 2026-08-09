@@ -32,6 +32,7 @@ if str(SRC) not in sys.path:
 
 from inflation_tw.concordance import (  # noqa: E402
     aggregate_hies_weights,
+    concordance_quality,
     read_concordance,
 )
 from inflation_tw.index import (  # noqa: E402
@@ -272,6 +273,85 @@ def availability_audit(write_outputs: bool = True) -> dict[str, object]:
         "finest_public_quintile_categories": 19,
         "microdata_questionnaire_categories": 52,
         "finer_public_data_found": True,
+    }
+
+
+def hies_public_structure_validation(
+    write_outputs: bool = True,
+) -> dict[str, object]:
+    """Validate and report the selected 19-cell public HIES structure."""
+    verify_source_hashes()
+    hies_rows = read_hies_panel(ROOT / "data" / "raw")
+    concordance = read_concordance(ROOT / "config" / "concordance_hies_cpi.csv")
+
+    cell_counts = Counter(
+        (int(row["year"]), str(row["group"])) for row in hies_rows
+    )
+    expected_keys = {
+        (year, group)
+        for year in range(2017, 2025)
+        for group in ("general", "q1", "q2", "q3", "q4", "q5")
+    }
+    if set(cell_counts) != expected_keys or set(cell_counts.values()) != {19}:
+        raise AssertionError(
+            "Public HIES structure must contain exactly 19 cells per year/group"
+        )
+
+    observed_codes = {str(row["hies_code"]) for row in hies_rows}
+    if set(concordance) != observed_codes:
+        raise AssertionError(
+            "HIES concordance keys do not exactly match the public-cell union: "
+            f"missing={sorted(observed_codes - set(concordance))}, "
+            f"unused={sorted(set(concordance) - observed_codes)}"
+        )
+
+    quality = concordance_quality(hies_rows, concordance)
+    output_rows: list[dict[str, object]] = []
+    for row in quality:
+        if abs(float(row["mapped_weight_sum"]) - 1.0) > 1e-12:
+            raise AssertionError("Mapped HIES weights do not sum to one")
+        if abs(float(row["excluded_share"])) > 1e-12:
+            raise AssertionError("Public HIES concordance excludes expenditure")
+        if int(row["mapped_cpi_categories"]) != 7:
+            raise AssertionError("Public HIES concordance does not cover seven CPI groups")
+        output_rows.append(
+            {
+                "year": int(row["year"]),
+                "group": row["group"],
+                "public_consumption_cells": cell_counts[
+                    (int(row["year"]), str(row["group"]))
+                ],
+                "raw_consumption_expenditure": f"{float(row['raw_consumption_expenditure']):.10f}",
+                "mapped_weight_sum": f"{float(row['mapped_weight_sum']):.10f}",
+                "excluded_share": f"{float(row['excluded_share']):.10f}",
+                "mapped_cpi_categories": int(row["mapped_cpi_categories"]),
+            }
+        )
+
+    if write_outputs:
+        write_csv(
+            ROOT / "results" / "tables" / "table_01_concordance_quality.csv",
+            output_rows,
+            [
+                "year",
+                "group",
+                "public_consumption_cells",
+                "raw_consumption_expenditure",
+                "mapped_weight_sum",
+                "excluded_share",
+                "mapped_cpi_categories",
+            ],
+        )
+        _refresh_results_manifest()
+    return {
+        "rows": len(output_rows),
+        "years": 8,
+        "groups_per_year": 6,
+        "cells_per_year_group": 19,
+        "concordance_union_codes": len(observed_codes),
+        "excluded_share_max": max(
+            float(row["excluded_share"]) for row in output_rows
+        ),
     }
 
 
@@ -1543,6 +1623,14 @@ def main() -> int:
         f"finest public quintile table={audit['finest_public_quintile_categories']} "
         "mutually exclusive consumption cells; "
         f"questionnaire/microdata scheme={audit['microdata_questionnaire_categories']} cells."
+    )
+    hies_structure = hies_public_structure_validation(write_outputs=True)
+    print(
+        "HIES public structure: "
+        f"{hies_structure['rows']} year/group rows; "
+        f"{hies_structure['cells_per_year_group']} mutually exclusive cells each; "
+        f"{hies_structure['concordance_union_codes']} union codes; "
+        f"maximum excluded share={hies_structure['excluded_share_max']:.10f}."
     )
     result = gate_a(write_outputs=True)
     print(
