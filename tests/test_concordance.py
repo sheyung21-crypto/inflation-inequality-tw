@@ -177,7 +177,7 @@ from scripts.verify_paper_numbers import verify_paper_numbers
 
 def test_paper_numbers_and_table_csvs_are_bijective() -> None:
     summary = verify_paper_numbers()
-    assert summary["paper_tables"] == 16
+    assert summary["paper_tables"] == 19
     assert summary["paper_tables"] == summary["table_csvs"]
     assert summary["tagged_table_values"] > 100
     assert summary["tagged_external_values"] > 10

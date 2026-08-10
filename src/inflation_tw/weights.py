@@ -15,6 +15,55 @@ OFFICIAL_110_TOP_WEIGHTS = {
     "CPI07": 0.12978,
 }
 
+CPI_TOP_LABELS_ZH = {
+    "CPI01": "食物類",
+    "CPI02": "衣著類",
+    "CPI03": "居住類",
+    "CPI04": "交通及通訊類",
+    "CPI05": "醫藥保健類",
+    "CPI06": "教養娛樂類",
+    "CPI07": "雜項類",
+}
+
+WEIGHT_BOUNDARY_EXPLANATIONS = {
+    "CPI01": (
+        "HIES maps all restaurant/accommodation expenditure to food and all "
+        "tobacco/alcohol/betel expenditure to miscellaneous; both public cells "
+        "cross CPI boundaries. Official group weights are largely based on "
+        "National Accounts household final consumption expenditure."
+    ),
+    "CPI02": (
+        "HIES clothing maps directly. The remaining difference is not caused by "
+        "unmapped expenditure; official group weights use National Accounts "
+        "household final consumption expenditure and a lagged reference window."
+    ),
+    "CPI03": (
+        "Both systems include owner-occupied housing, but HIES publishes gross "
+        "imputed-rent expenditure while CPI applies its own rental-equivalence "
+        "treatment and National Accounts group-weight adjustment."
+    ),
+    "CPI04": (
+        "The public HIES information-and-communication cell includes computers "
+        "and non-game software that CPI partly places in education/recreation; "
+        "the 19-cell table cannot split that boundary."
+    ),
+    "CPI05": (
+        "HIES health includes imputed National Health Insurance medical "
+        "consumption (questionnaire item 1084), whereas published CPI health "
+        "items price direct fees, self-pay care, medicines, and equipment."
+    ),
+    "CPI06": (
+        "The public HIES recreation and education cells omit cross-boundary "
+        "computer/software spending in information-and-communication and hotel "
+        "spending in restaurant/accommodation; CPI includes such items here."
+    ),
+    "CPI07": (
+        "HIES maps tobacco/alcohol/betel and insurance/financial services to "
+        "miscellaneous, while the CPI miscellaneous basket has different scope; "
+        "these mixed public cells cannot be separated at the 19-cell level."
+    ),
+}
+
 
 def normalize(weights: Mapping[str, float]) -> dict[str, float]:
     total = sum(float(value) for value in weights.values())
@@ -24,6 +73,58 @@ def normalize(weights: Mapping[str, float]) -> dict[str, float]:
     if abs(sum(output.values()) - 1.0) > 1e-12:
         raise AssertionError("Normalized weights do not sum to one")
     return output
+
+
+def compare_hies_official_top_weights(
+    hies_weights: Mapping[str, float],
+    official_weights: Mapping[str, float],
+    *,
+    year: int,
+    mapped_coverage_share: float,
+    unmatched_items: str,
+) -> list[dict[str, object]]:
+    """Compare mapped public HIES shares with official CPI major-group weights."""
+    expected = set(CPI_TOP_LABELS_ZH)
+    if set(hies_weights) != expected or set(official_weights) != expected:
+        raise ValueError("HIES and official comparisons require all seven CPI groups")
+    if abs(sum(float(value) for value in hies_weights.values()) - 1.0) > 1e-12:
+        raise ValueError("Mapped HIES weights must sum to one")
+    if abs(sum(float(value) for value in official_weights.values()) - 1.0) > 1e-12:
+        raise ValueError("Official CPI weights must sum to one")
+    if not 0.0 <= mapped_coverage_share <= 1.0:
+        raise ValueError("Mapped HIES coverage must lie in [0, 1]")
+
+    rows: list[dict[str, object]] = []
+    for code in sorted(expected):
+        hies = float(hies_weights[code])
+        official = float(official_weights[code])
+        if hies <= 0.0 or official <= 0.0:
+            raise ValueError("Top-level comparison weights must be positive")
+        difference_pp = 100.0 * (hies - official)
+        ratio = hies / official
+        symmetric_multiple = max(ratio, 1.0 / ratio)
+        absolute_trigger = abs(difference_pp) > 5.0
+        multiple_trigger = symmetric_multiple > 2.0
+        rows.append(
+            {
+                "year": year,
+                "cpi_code": code,
+                "category_zh": CPI_TOP_LABELS_ZH[code],
+                "hies_mapped_normalized_weight": f"{hies:.10f}",
+                "official_cpi_weight": f"{official:.10f}",
+                "difference_pp": f"{difference_pp:.10f}",
+                "hies_to_official_ratio": f"{ratio:.10f}",
+                "symmetric_multiple": f"{symmetric_multiple:.10f}",
+                "mapped_coverage_share": f"{mapped_coverage_share:.10f}",
+                "unmatched_expenditure_share": f"{1.0 - mapped_coverage_share:.10f}",
+                "unmatched_hies_items": unmatched_items,
+                "absolute_difference_gt_5pp": str(absolute_trigger).lower(),
+                "symmetric_multiple_gt_2": str(multiple_trigger).lower(),
+                "review_trigger": str(absolute_trigger or multiple_trigger).lower(),
+                "difference_source": WEIGHT_BOUNDARY_EXPLANATIONS[code],
+            }
+        )
+    return rows
 
 
 def refined_2018_weights(

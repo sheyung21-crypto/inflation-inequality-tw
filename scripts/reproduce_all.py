@@ -47,15 +47,18 @@ from inflation_tw.inference import (
     cross_year_covariance,
     formula_bootstrap_mean_2024,
     holm_adjust,
+    moving_block_trend_analysis,
     normal_two_sided_p,
 )
 from inflation_tw.ingest import (
     read_cpi_basic,
     read_hies_imputed_rent_panel,
     read_hies_panel,
+    read_official_cpi_top_weights,
     select_cpi_top_categories,
 )
 from inflation_tw.provenance import write_csv
+from inflation_tw.weights import compare_hies_official_top_weights
 from scripts.verify_external import (
     SOURCE_FILES,
     _refresh_results_manifest,
@@ -187,6 +190,75 @@ def _ensure_paper_fonts() -> int:
         _download_verified(url, destination, expected_sha256)
         downloaded += 1
     return downloaded
+
+
+def weight_structure_audit(write_outputs: bool = True) -> dict[str, object]:
+    """Compare 2024 mapped HIES major-group shares with official CPI weights."""
+    verify_source_hashes()
+    raw_dir = ROOT / "data" / "raw"
+    hies_rows = read_hies_panel(raw_dir)
+    concordance = read_concordance(ROOT / "config" / "concordance_hies_cpi.csv")
+    hies_weights, excluded_share, total = aggregate_hies_weights(
+        hies_rows,
+        concordance,
+        year=2024,
+        group="general",
+    )
+    mapped_coverage_share = 1.0 - excluded_share
+    unmatched_codes = sorted(
+        {
+            str(row["hies_code"])
+            for row in hies_rows
+            if int(row["year"]) == 2024
+            and row["group"] == "general"
+            and (
+                str(row["hies_code"]) not in concordance
+                or concordance[str(row["hies_code"])].get("included", "").lower()
+                != "true"
+            )
+        }
+    )
+    unmatched_items = ";".join(unmatched_codes) if unmatched_codes else "none"
+    official_weights = read_official_cpi_top_weights(
+        raw_dir / "cpi_weights_113.pdf"
+    )
+    rows = compare_hies_official_top_weights(
+        hies_weights,
+        official_weights,
+        year=2024,
+        mapped_coverage_share=mapped_coverage_share,
+        unmatched_items=unmatched_items,
+    )
+    trigger_codes = [str(row["cpi_code"]) for row in rows if row["review_trigger"] == "true"]
+    if excluded_share != 0.0 or unmatched_codes:
+        raise AssertionError("The public 2024 HIES mapping unexpectedly excludes expenditure")
+    if write_outputs:
+        write_csv(
+            ROOT / "results" / "tables" / "table_16_hies_official_weights.csv",
+            rows,
+            list(rows[0]),
+        )
+        _refresh_results_manifest(
+            {
+                "weight_structure_audit_complete": True,
+                "weight_structure_year": 2024,
+                "hies_mapped_coverage_share": round(mapped_coverage_share, 10),
+                "hies_unmatched_expenditure_share": round(excluded_share, 10),
+                "weight_structure_review_trigger_codes": trigger_codes,
+                "weight_structure_mapping_correction_required": False,
+                "weight_structure_presentation_label_correction_required": True,
+            }
+        )
+    return {
+        "rows": rows,
+        "mapped_coverage_share": mapped_coverage_share,
+        "unmatched_expenditure_share": excluded_share,
+        "unmatched_codes": unmatched_codes,
+        "total_expenditure": total,
+        "trigger_codes": trigger_codes,
+        "mapping_correction_required": False,
+        "presentation_label_correction_required": True,
+    }
 
 
 def quintile_index_analysis(write_outputs: bool = True) -> dict[str, object]:
@@ -533,6 +605,70 @@ def inference_analysis(
         common_gap, [0.025, 0.975], axis=0
     )
 
+    annual_gap_rows: list[dict[str, object]] = []
+    for year in range(2018, 2025):
+        year_indices = list(range((year - 2018) * 12, (year - 2017) * 12))
+        december_index = year_indices[-1]
+        annual_bootstrap = np.mean(bootstrap_gap[:, year_indices], axis=1)
+        annual_gap_rows.append(
+            {
+                "year": year,
+                "months": len(year_indices),
+                "mean_q1_minus_q5_pp": f"{np.mean(point_gap[year_indices]):.10f}",
+                "mean_bootstrap_ci_lower_pp": f"{np.quantile(annual_bootstrap, 0.025):.10f}",
+                "mean_bootstrap_ci_upper_pp": f"{np.quantile(annual_bootstrap, 0.975):.10f}",
+                "mean_bootstrap_p_value": f"{bootstrap_two_sided_p(annual_bootstrap):.10f}",
+                "december_q1_minus_q5_pp": f"{point_gap[december_index]:.10f}",
+                "december_bootstrap_ci_lower_pp": f"{bootstrap_lower[december_index]:.10f}",
+                "december_bootstrap_ci_upper_pp": f"{bootstrap_upper[december_index]:.10f}",
+                "december_bootstrap_p_value": f"{bootstrap_p[december_index]:.10f}",
+                "replications": replications,
+                "seed": seed,
+            }
+        )
+
+    full_period_bootstrap = np.mean(bootstrap_gap, axis=1)
+    summary_by_group = {
+        str(row["group"]): row for row in index_result["summary_rows"]
+    }
+    cumulative_gap = (
+        float(summary_by_group["q1"]["cumulative_2018m01_to_2024m12_pct"])
+        - float(summary_by_group["q5"]["cumulative_2018m01_to_2024m12_pct"])
+    )
+    trend = moving_block_trend_analysis(
+        point_gap,
+        block_length=12,
+        replications=replications,
+        seed=seed + 1,
+        confidence=0.95,
+        alpha=0.05,
+        power_target=0.80,
+    )
+    trend_summary_rows = [
+        {
+            "period": "2018-01_to_2024-12",
+            "months": len(periods),
+            "mean_q1_minus_q5_pp": f"{np.mean(point_gap):.10f}",
+            "mean_year_bootstrap_ci_lower_pp": f"{np.quantile(full_period_bootstrap, 0.025):.10f}",
+            "mean_year_bootstrap_ci_upper_pp": f"{np.quantile(full_period_bootstrap, 0.975):.10f}",
+            "mean_year_bootstrap_p_value": f"{bootstrap_two_sided_p(full_period_bootstrap):.10f}",
+            "cumulative_q1_minus_q5_pp": f"{cumulative_gap:.10f}",
+            "trend_pp_per_month": f"{trend['slope_pp_per_month']:.10f}",
+            "trend_pp_per_year": f"{trend['slope_pp_per_year']:.10f}",
+            "trend_block_bootstrap_ci_lower_pp_per_year": f"{trend['bootstrap_ci_lower_pp_per_year']:.10f}",
+            "trend_block_bootstrap_ci_upper_pp_per_year": f"{trend['bootstrap_ci_upper_pp_per_year']:.10f}",
+            "trend_block_bootstrap_p_value": f"{trend['bootstrap_p_value']:.10f}",
+            "trend_residual_sd_pp": f"{trend['residual_sd_pp']:.10f}",
+            "block_length_months": trend["block_length_months"],
+            "trend_replications": trend["replications"],
+            "trend_seed": trend["seed"],
+            "mde_power_target": f"{trend['power_target']:.10f}",
+            "mde_alpha": f"{trend['alpha']:.10f}",
+            "direction_neutral_mde_pp_per_year": f"{trend['direction_neutral_mde_pp_per_year']:.10f}",
+            "power_at_mde": f"{trend['power_at_direction_neutral_mde']:.10f}",
+        }
+    ]
+
     monthly_rows: list[dict[str, object]] = []
     for index, period in enumerate(periods):
         monthly_rows.append(
@@ -646,6 +782,16 @@ def inference_analysis(
             pair_rows,
             pair_fields,
         )
+        write_csv(
+            ROOT / "results" / "tables" / "table_17_annual_gap.csv",
+            annual_gap_rows,
+            list(annual_gap_rows[0]),
+        )
+        write_csv(
+            ROOT / "results" / "tables" / "table_18_trend_power.csv",
+            trend_summary_rows,
+            list(trend_summary_rows[0]),
+        )
         _refresh_results_manifest(
             {
                 "inference_complete": True,
@@ -655,6 +801,16 @@ def inference_analysis(
                 "inference_seed": seed,
                 "inference_family_a_tests": len(monthly_rows),
                 "inference_family_b_tests": len(pair_rows),
+                "annual_gap_posthoc_complete": True,
+                "full_period_mean_gap_pp": float(np.mean(point_gap)),
+                "full_period_cumulative_gap_pp": cumulative_gap,
+                "trend_block_bootstrap_complete": True,
+                "trend_block_length_months": trend["block_length_months"],
+                "trend_seed": trend["seed"],
+                "trend_power_target": trend["power_target"],
+                "trend_direction_neutral_mde_pp_per_year": trend[
+                    "direction_neutral_mde_pp_per_year"
+                ],
             }
         )
 
@@ -662,11 +818,21 @@ def inference_analysis(
     return {
         "monthly_rows": monthly_rows,
         "pair_rows": pair_rows,
+        "annual_gap_rows": annual_gap_rows,
+        "trend_summary_rows": trend_summary_rows,
+        "trend": trend,
         "delta": delta,
         "bootstrap": bootstrap,
         "common_bootstrap": common_bootstrap,
         "replications": replications,
         "seed": seed,
+        "full_period_mean_gap_pp": float(np.mean(point_gap)),
+        "full_period_bootstrap_ci": (
+            float(np.quantile(full_period_bootstrap, 0.025)),
+            float(np.quantile(full_period_bootstrap, 0.975)),
+        ),
+        "full_period_bootstrap_p": bootstrap_two_sided_p(full_period_bootstrap),
+        "cumulative_gap_pp": cumulative_gap,
         "december_2024_gap_pp": float(final_row["q1_minus_q5_pp"]),
         "december_2024_bootstrap_ci": (
             float(final_row["bootstrap_ci_lower_pp"]),
@@ -1477,6 +1643,14 @@ def main() -> int:
     status = verify_external_main()
     if status != 0:
         return status
+    weight_audit = weight_structure_audit(write_outputs=True)
+    print(
+        "Weight-structure audit: "
+        f"mapped coverage={weight_audit['mapped_coverage_share']:.10f}; "
+        f"unmatched share={weight_audit['unmatched_expenditure_share']:.10f}; "
+        f"review triggers={weight_audit['trigger_codes']}; "
+        f"mapping correction required={weight_audit['mapping_correction_required']}."
+    )
     analysis = quintile_index_analysis(write_outputs=True)
     print(
         "Quintile indices: "
@@ -1489,6 +1663,9 @@ def main() -> int:
     print(
         "Inference: "
         f"bootstrap replications={inference['replications']}; "
+        f"full-period mean gap={inference['full_period_mean_gap_pp']:.10f} pp; "
+        f"trend={inference['trend']['slope_pp_per_year']:.10f} pp/year; "
+        f"MDE={inference['trend']['direction_neutral_mde_pp_per_year']:.10f} pp/year; "
         f"2024-12 gap={inference['december_2024_gap_pp']:.10f} pp; "
         f"bootstrap 95% CI={inference['december_2024_bootstrap_ci']}; "
         f"family-A Holm p={inference['december_2024_bootstrap_holm_p']:.10f}."

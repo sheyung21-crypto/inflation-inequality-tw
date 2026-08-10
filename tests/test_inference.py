@@ -11,6 +11,7 @@ from inflation_tw.inference import (
     annual_chained_bootstrap_yoy,
     bootstrap_two_sided_p,
     holm_adjust,
+    moving_block_trend_analysis,
 )
 from scripts.verify_external import (
     _rounding_monte_carlo,
@@ -52,6 +53,28 @@ def test_bootstrap_year_resampling_is_seed_deterministic() -> None:
 def test_bootstrap_p_value_uses_two_sided_tail() -> None:
     assert bootstrap_two_sided_p(np.asarray([-2.0, -1.0, 1.0, 2.0])) == 1.0
     assert bootstrap_two_sided_p(np.asarray([1.0, 2.0, 3.0])) == 0.5
+
+
+def test_moving_block_trend_is_deterministic_and_reports_power() -> None:
+    time = np.arange(84, dtype=float)
+    values = 0.03 + 0.001 * time + 0.02 * np.sin(2.0 * np.pi * time / 12.0)
+    first = moving_block_trend_analysis(values, replications=250, seed=12345)
+    second = moving_block_trend_analysis(values, replications=250, seed=12345)
+    assert first == second
+    assert first["n_observations"] == 84
+    assert first["block_length_months"] == 12
+    assert first["direction_neutral_mde_pp_per_year"] >= 0.0
+    assert first["power_at_direction_neutral_mde"] >= 0.80
+    assert (
+        first["bootstrap_ci_lower_pp_per_year"]
+        <= first["slope_pp_per_year"]
+        <= first["bootstrap_ci_upper_pp_per_year"]
+    )
+
+
+def test_moving_block_trend_rejects_invalid_block_length() -> None:
+    with np.testing.assert_raises(ValueError):
+        moving_block_trend_analysis([1.0, 2.0, 3.0], block_length=4)
 
 
 def test_preregistered_inference_has_all_families_and_intervals() -> None:

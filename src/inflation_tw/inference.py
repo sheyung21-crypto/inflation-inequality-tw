@@ -37,6 +37,127 @@ def bootstrap_two_sided_p(samples: np.ndarray, null: float = 0.0) -> float:
     return float(min(1.0, 2.0 * min(lower, upper)))
 
 
+def moving_block_trend_analysis(
+    values: Sequence[float],
+    *,
+    block_length: int = 12,
+    replications: int = 10_000,
+    seed: int = 20260810,
+    confidence: float = 0.95,
+    alpha: float = 0.05,
+    power_target: float = 0.80,
+) -> dict[str, float | int]:
+    """Estimate a linear trend with circular moving-block residual inference.
+
+    The regression is ``value_t = intercept + slope * t + error_t``.  Circular
+    blocks retain within-year serial dependence, while the residual bootstrap
+    under the fitted model supplies the confidence interval.  The null
+    residual slopes also define the two-sided test and the direction-neutral
+    minimum detectable annual trend (MDE).
+    """
+    observed = np.asarray(values, dtype=float)
+    if observed.ndim != 1 or len(observed) < 3 or np.any(~np.isfinite(observed)):
+        raise ValueError("Trend values must be a finite one-dimensional vector")
+    if not isinstance(block_length, int) or block_length <= 0:
+        raise ValueError("block_length must be a positive integer")
+    if block_length > len(observed):
+        raise ValueError("block_length cannot exceed the series length")
+    if replications <= 0:
+        raise ValueError("replications must be positive")
+    if not 0.0 < confidence < 1.0:
+        raise ValueError("confidence must lie in (0, 1)")
+    if not 0.0 < alpha < 1.0:
+        raise ValueError("alpha must lie in (0, 1)")
+    if not 0.0 < power_target < 1.0:
+        raise ValueError("power_target must lie in (0, 1)")
+
+    n_observations = len(observed)
+    time = np.arange(n_observations, dtype=float)
+    centered_time = time - time.mean()
+    time_sum_squares = float(centered_time @ centered_time)
+    slope_monthly = float(centered_time @ observed / time_sum_squares)
+    intercept = float(observed.mean() - slope_monthly * time.mean())
+    fitted = intercept + slope_monthly * time
+    residuals = observed - fitted
+    centered_residuals = residuals - residuals.mean()
+    residual_sd = float(np.std(residuals, ddof=2))
+
+    rng = np.random.default_rng(seed)
+    blocks_needed = int(np.ceil(n_observations / block_length))
+    starts = rng.integers(
+        0,
+        n_observations,
+        size=(replications, blocks_needed),
+        dtype=np.int64,
+    )
+    offsets = np.arange(block_length, dtype=np.int64)
+    indices = (starts[:, :, None] + offsets[None, None, :]) % n_observations
+    sampled_residuals = centered_residuals[indices.reshape(replications, -1)[:, :n_observations]]
+    null_slopes_monthly = sampled_residuals @ centered_time / time_sum_squares
+    null_slopes_annual = 12.0 * null_slopes_monthly
+    slope_annual = 12.0 * slope_monthly
+    bootstrap_slopes_annual = slope_annual + null_slopes_annual
+
+    tail = (1.0 - confidence) / 2.0
+    ci_lower, ci_upper = np.quantile(
+        bootstrap_slopes_annual, [tail, 1.0 - tail]
+    )
+    p_value = (
+        np.count_nonzero(np.abs(null_slopes_annual) >= abs(slope_annual)) + 1.0
+    ) / (replications + 1.0)
+    critical_value = float(np.quantile(np.abs(null_slopes_annual), 1.0 - alpha))
+
+    def achieved_power(effect: float) -> float:
+        return float(
+            np.mean(np.abs(null_slopes_annual + effect) >= critical_value)
+        )
+
+    def directional_mde(direction: float) -> tuple[float, float]:
+        if critical_value == 0.0:
+            return 0.0, 1.0
+        low = 0.0
+        high = max(critical_value, np.finfo(float).eps)
+        while achieved_power(direction * high) < power_target:
+            high *= 2.0
+        for _ in range(60):
+            midpoint = 0.5 * (low + high)
+            if achieved_power(direction * midpoint) >= power_target:
+                high = midpoint
+            else:
+                low = midpoint
+        return high, achieved_power(direction * high)
+
+    positive_mde, positive_power = directional_mde(1.0)
+    negative_mde, negative_power = directional_mde(-1.0)
+    if positive_mde >= negative_mde:
+        mde_annual = positive_mde
+        power_at_mde = min(positive_power, achieved_power(-positive_mde))
+    else:
+        mde_annual = negative_mde
+        power_at_mde = min(achieved_power(negative_mde), negative_power)
+
+    return {
+        "n_observations": n_observations,
+        "block_length_months": block_length,
+        "replications": replications,
+        "seed": seed,
+        "intercept_pp": intercept,
+        "slope_pp_per_month": slope_monthly,
+        "slope_pp_per_year": slope_annual,
+        "bootstrap_ci_lower_pp_per_year": float(ci_lower),
+        "bootstrap_ci_upper_pp_per_year": float(ci_upper),
+        "bootstrap_p_value": float(p_value),
+        "residual_sd_pp": residual_sd,
+        "alpha": alpha,
+        "power_target": power_target,
+        "two_sided_critical_pp_per_year": critical_value,
+        "positive_mde_pp_per_year": positive_mde,
+        "negative_mde_pp_per_year": negative_mde,
+        "direction_neutral_mde_pp_per_year": mde_annual,
+        "power_at_direction_neutral_mde": power_at_mde,
+    }
+
+
 def cross_year_covariance(
     weights_by_year: Mapping[int, Mapping[str, float]],
     codes: Sequence[str],

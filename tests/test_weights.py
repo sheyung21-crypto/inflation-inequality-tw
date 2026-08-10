@@ -7,7 +7,11 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from inflation_tw.weights import normalize, refined_2018_weights
+from inflation_tw.weights import (
+    compare_hies_official_top_weights,
+    normalize,
+    refined_2018_weights,
+)
 
 
 def test_normalize_sums_to_one() -> None:
@@ -40,6 +44,33 @@ def test_refined_weights_preserve_total() -> None:
     weights = refined_2018_weights(expenditure)
     assert sum(weights.values()) == pytest.approx(1.0)
     assert set(weights) == {f"CPI{i:02d}" for i in range(1, 8)}
+
+
+def test_hies_official_weight_comparison_uses_symmetric_review_thresholds() -> None:
+    hies = {f"CPI{i:02d}": 1.0 / 7.0 for i in range(1, 8)}
+    official = {
+        "CPI01": 0.06,
+        "CPI02": 0.14,
+        "CPI03": 0.16,
+        "CPI04": 0.16,
+        "CPI05": 0.16,
+        "CPI06": 0.16,
+        "CPI07": 0.16,
+    }
+    rows = compare_hies_official_top_weights(
+        hies,
+        official,
+        year=2024,
+        mapped_coverage_share=1.0,
+        unmatched_items="none",
+    )
+    assert len(rows) == 7
+    first = rows[0]
+    assert first["cpi_code"] == "CPI01"
+    assert float(first["symmetric_multiple"]) > 2.0
+    assert first["symmetric_multiple_gt_2"] == "true"
+    assert first["review_trigger"] == "true"
+    assert all(float(row["unmatched_expenditure_share"]) == 0.0 for row in rows)
 
 # Consolidated coverage: test_gate_a_debug.py
 import csv
